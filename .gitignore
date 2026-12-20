@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+.nuxt/
+.output/
+.data/
+lambda/.package/
+lambda/function.zip
+
+# Environment files (keep the .example templates)
+.env
+.env.*
+!.env.example
+
+# Test and tooling
+coverage/
+*.log
+npm-debug.log*
+
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp

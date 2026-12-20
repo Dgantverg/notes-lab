@@ -1,0 +1,207 @@
+import "reflect-metadata";
+import {
+  BadRequestException,
+  ConflictException,
+  Controller,
+  Delete,
+  DynamicModule,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Module,
+  NotFoundException,
+  UnauthorizedException,
+  Param,
+  Patch,
+  Post,
+  Body,
+  CanActivate,
+  ExecutionContext,
+  UseGuards,
+  Req,
+} from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import type { INestApplication } from "@nestjs/common";
+import express, { type Request } from "express";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { IMAGE_TYPES, type Deps, type ImageStatus, type ImageStorage, type Note, type NoteStore } from "./types.js";
+import { AuthService, COOKIE_NAME, tokenFromRequest, type AuthenticatedUser } from "./auth.js";
+
+const NOTES = Symbol("NOTES");
+const IMAGES = Symbol("IMAGES");
+const createNoteSchema = z.object({
+  title: z.string().trim().min(1).max(100),
+  body: z.string().max(2000).default(""),
+  imageContentType: z.enum(IMAGE_TYPES).optional(),
+});
+const EXTENSIONS = { "image/jpeg": "jpg", "image/png": "png" } as const;
+const authSchema = z.object({ email: z.string().email(), password: z.string().min(8).max(200) });
+type AuthRequest = Request & { user?: AuthenticatedUser };
+
+@Injectable()
+class AuthGuard implements CanActivate {
+  constructor(@Inject(AuthService) private readonly auth: AuthService) {}
+
+  async canActivate(context: ExecutionContext) {
+    const request = context.switchToHttp().getRequest<AuthRequest>();
+    const token = tokenFromRequest(request);
+    if (!token) throw new UnauthorizedException("Authentication required");
+    request.user = await this.auth.verify(token);
+    return true;
+  }
+}
+
+function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    throw new BadRequestException({
+      error: "Invalid request",
+      details: result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`),
+    });
+  }
+  return result.data;
+}
+
+@Injectable()
+class NotesService {
+  constructor(
+    @Inject(NOTES) private readonly notes: NoteStore,
+    @Inject(IMAGES) private readonly images: ImageStorage,
+  ) {}
+
+  private async toDto(note: Note) {
+    const imageStatus = note.imageStatus ?? (note.imageKey ? "ready" : "none") as ImageStatus;
+    return {
+      id: note.id,
+      title: note.title,
+      body: note.body,
+      createdAt: note.createdAt,
+      imageStatus,
+      imageUrl: note.imageKey && imageStatus === "ready" ? await this.images.downloadUrl(note.imageKey) : undefined,
+    };
+  }
+
+  async list(userId: string) {
+    return Promise.all((await this.notes.list(userId)).map((note) => this.toDto(note)));
+  }
+
+  async create(userId: string, input: unknown) {
+    const { title, body, imageContentType } = parse(createNoteSchema, input);
+    const id = randomUUID();
+    const imageKey = imageContentType ? `images/${id}.${EXTENSIONS[imageContentType]}` : undefined;
+    const note: Note = {
+      id,
+      userId,
+      title,
+      body,
+      imageKey,
+      imageStatus: imageKey ? "pending" : "none",
+      createdAt: new Date().toISOString(),
+    };
+    await this.notes.put(note);
+    const uploadUrl = imageKey && imageContentType ? await this.images.uploadUrl(imageKey, imageContentType) : undefined;
+    return { note: await this.toDto(note), uploadUrl };
+  }
+
+  private async ownedNote(id: string, userId: string) {
+    const note = await this.notes.get(id);
+    if (!note || note.userId !== userId) throw new NotFoundException("Note not found");
+    return note;
+  }
+
+  async update(userId: string, id: string, input: unknown) {
+    const note = await this.ownedNote(id, userId);
+    const { title, body, imageContentType } = parse(createNoteSchema.partial(), input);
+    if (title !== undefined) note.title = title;
+    if (body !== undefined) note.body = body;
+    if (imageContentType !== undefined) {
+      if (note.imageKey) await this.images.remove(note.imageKey);
+      note.imageKey = `images/${id}.${EXTENSIONS[imageContentType]}`;
+      note.imageStatus = "pending";
+    }
+    await this.notes.put(note);
+    const uploadUrl = note.imageKey && imageContentType ? await this.images.uploadUrl(note.imageKey, imageContentType) : undefined;
+    return { note: await this.toDto(note), uploadUrl };
+  }
+
+  async confirm(userId: string, id: string, status: "ready" | "failed") {
+    const note = await this.ownedNote(id, userId);
+    if (!note.imageKey || note.imageStatus !== "pending") throw new ConflictException("Note has no pending image upload");
+    note.imageStatus = status;
+    await this.notes.put(note);
+    return { note: await this.toDto(note) };
+  }
+
+  async remove(userId: string, id: string) {
+    const note = await this.ownedNote(id, userId);
+    if (note.imageKey) await this.images.remove(note.imageKey);
+    await this.notes.remove(id);
+  }
+}
+
+@Controller("api/auth")
+class AuthController {
+  constructor(@Inject(AuthService) private readonly auth: AuthService) {}
+
+  @Post("register")
+  async register(@Body() body: unknown) {
+    const { email, password } = parse(authSchema, body);
+    return { user: await this.auth.register(email, password) };
+  }
+
+  @Post("login")
+  async login(@Body() body: unknown, @Req() request: Request) {
+    const { email, password } = parse(authSchema, body);
+    const user = await this.auth.login(email, password);
+    const token = await this.auth.issueToken(user);
+    const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+    request.res?.setHeader("Set-Cookie", `${COOKIE_NAME}=${token}; HttpOnly; Path=/; Max-Age=900; SameSite=Lax${secure}`);
+    return { user };
+  }
+
+  @Get("me")
+  @UseGuards(AuthGuard)
+  me(@Req() request: AuthRequest) { return { user: request.user }; }
+}
+
+@Controller()
+class NotesController {
+  constructor(@Inject(NotesService) private readonly service: NotesService) {}
+
+  @Get("health") health() { return { status: "ok" }; }
+  private user(request: AuthRequest) { return request.user!.id; }
+  @Get("api/notes") @UseGuards(AuthGuard) list(@Req() request: AuthRequest) { return this.service.list(this.user(request)); }
+  @Post("api/notes") @UseGuards(AuthGuard) create(@Req() request: AuthRequest, @Body() body: unknown) { return this.service.create(this.user(request), body); }
+  @Patch("api/notes/:id") @UseGuards(AuthGuard) update(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) { return this.service.update(this.user(request), id, body); }
+  @Post("api/notes/:id/image/confirm") @UseGuards(AuthGuard) @HttpCode(HttpStatus.OK) confirm(@Req() request: AuthRequest, @Param("id") id: string) { return this.service.confirm(this.user(request), id, "ready"); }
+  @Post("api/notes/:id/image/fail") @UseGuards(AuthGuard) @HttpCode(HttpStatus.OK) fail(@Req() request: AuthRequest, @Param("id") id: string) { return this.service.confirm(this.user(request), id, "failed"); }
+  @Delete("api/notes/:id") @UseGuards(AuthGuard) @HttpCode(HttpStatus.NO_CONTENT) async remove(@Req() request: AuthRequest, @Param("id") id: string) { await this.service.remove(this.user(request), id); }
+}
+
+@Module({})
+class NotesModule {
+  static register(deps: Deps): DynamicModule {
+    return {
+      module: NotesModule,
+      controllers: [NotesController, AuthController],
+      providers: [
+        NotesService,
+        AuthGuard,
+        { provide: AuthService, useFactory: () => new AuthService(deps.users, deps.jwtSecret) },
+        { provide: NOTES, useValue: deps.notes },
+        { provide: IMAGES, useValue: deps.images },
+      ],
+    };
+  }
+}
+
+export async function createApp(deps: Deps): Promise<INestApplication> {
+  const app = await NestFactory.create(NotesModule.register(deps), { bodyParser: false });
+  app.enableCors({ origin: deps.corsOrigin, credentials: true });
+  app.use(express.json({ limit: "10kb" }));
+  await app.init();
+  return app;
+}

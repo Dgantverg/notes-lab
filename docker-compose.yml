@@ -1,0 +1,24 @@
+services:
+  localstack:
+    image: localstack/localstack:3.8.1   # pinned; newer tags may require a LocalStack account/auth token
+    ports:
+      - "4566:4566"
+    environment:
+      SERVICES: s3,dynamodb
+    volumes:
+      # Scripts in ready.d run once LocalStack is up: they create the bucket and table.
+      - ./localstack/init.sh:/etc/localstack/init/ready.d/init.sh
+
+  # Optional: run the API in Docker too.  docker compose --profile full up --build
+  api:
+    profiles: ["full"]
+    build: ./api
+    ports:
+      - "3001:3001"
+    environment:
+      AWS_ENDPOINT_URL: http://localstack:4566     # how the container reaches LocalStack
+      PUBLIC_S3_ENDPOINT: http://localhost:4566    # how your browser reaches it (used in presigned URLs)
+      CORS_ORIGIN: http://localhost:3000
+      JWT_SECRET: local-docker-secret-change-me
+    depends_on:
+      - localstack

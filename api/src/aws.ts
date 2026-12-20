@@ -1,0 +1,125 @@
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import {
+  DeleteCommand,
+  DynamoDBDocumentClient,
+  GetCommand,
+  QueryCommand,
+  PutCommand,
+} from "@aws-sdk/lib-dynamodb";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { config } from "./config.js";
+import type { ImageStorage, ImageType, Note, NoteStore, User, UserStore } from "./types.js";
+
+// LocalStack accepts any credentials; real AWS uses the default provider chain
+// (env vars, shared config, or the IAM role of the ECS task / Lambda).
+const localOnly = config.awsEndpoint
+  ? { endpoint: config.awsEndpoint, credentials: { accessKeyId: "test", secretAccessKey: "test" } }
+  : {};
+
+export class DynamoNoteStore implements NoteStore {
+  private readonly doc = DynamoDBDocumentClient.from(
+    new DynamoDBClient({ region: config.region, ...localOnly }),
+    { marshallOptions: { removeUndefinedValues: true } },
+  );
+
+  async put(note: Note): Promise<void> {
+    await this.doc.send(new PutCommand({ TableName: config.tableName, Item: note }));
+  }
+
+  async get(id: string): Promise<Note | undefined> {
+    const res = await this.doc.send(new GetCommand({ TableName: config.tableName, Key: { id } }));
+    return res.Item as Note | undefined;
+  }
+
+  // Query reads only this user's notes and uses the createdAt index order.
+  async list(userId: string): Promise<Note[]> {
+    const items: Note[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const res = await this.doc.send(
+        new QueryCommand({
+          TableName: config.tableName,
+          IndexName: config.notesByUserIndexName,
+          KeyConditionExpression: "#userId = :userId",
+          ExpressionAttributeNames: { "#userId": "userId" },
+          ExpressionAttributeValues: { ":userId": userId },
+          ScanIndexForward: false,
+          ExclusiveStartKey: startKey,
+        }),
+      );
+      items.push(...((res.Items ?? []) as Note[]));
+      startKey = res.LastEvaluatedKey;
+    } while (startKey);
+    return items;
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.doc.send(new DeleteCommand({ TableName: config.tableName, Key: { id } }));
+  }
+}
+
+export class DynamoUserStore implements UserStore {
+  private readonly doc = DynamoDBDocumentClient.from(
+    new DynamoDBClient({ region: config.region, ...localOnly }),
+    { marshallOptions: { removeUndefinedValues: true } },
+  );
+
+  async getByEmail(email: string): Promise<User | undefined> {
+    const res = await this.doc.send(new GetCommand({ TableName: config.usersTableName, Key: { email } }));
+    return res.Item as User | undefined;
+  }
+
+  async put(user: User): Promise<void> {
+    await this.doc.send(new PutCommand({ TableName: config.usersTableName, Item: user }));
+  }
+}
+
+export class S3ImageStorage implements ImageStorage {
+  // Used for real S3 calls (server -> S3).
+  private readonly s3 = new S3Client({
+    region: config.region,
+    forcePathStyle: Boolean(config.awsEndpoint),
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    ...localOnly,
+  });
+  // Used only to SIGN urls for the browser. Signing is a local computation,
+  // so this client only needs the host the browser will call.
+  private readonly signer = new S3Client({
+    region: config.region,
+    forcePathStyle: Boolean(config.awsEndpoint),
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    ...(config.awsEndpoint
+      ? { ...localOnly, endpoint: config.publicS3Endpoint ?? config.awsEndpoint }
+      : {}),
+  });
+
+  uploadUrl(key: string, contentType: ImageType): Promise<string> {
+    // ContentType is part of the signature: the browser MUST send the same header.
+    return getSignedUrl(
+      this.signer,
+      new PutObjectCommand({ Bucket: config.bucketName, Key: key, ContentType: contentType }),
+      { 
+        expiresIn: 300,
+        signableHeaders: new Set(["content-type"]),
+      },
+    );
+  }
+
+  downloadUrl(key: string): Promise<string> {
+    return getSignedUrl(
+      this.signer,
+      new GetObjectCommand({ Bucket: config.bucketName, Key: key }),
+      { expiresIn: 3600 },
+    );
+  }
+
+  async remove(key: string): Promise<void> {
+    await this.s3.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: key }));
+  }
+}
