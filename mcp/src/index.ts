@@ -1,5 +1,5 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { NotesApi } from "./api.js";
+import { isSafeApiUrl, NotesApi } from "./api.js";
 import { createServer } from "./server.js";
 
 // stdout carries the MCP protocol, so all messages for people go to stderr.
@@ -9,8 +9,8 @@ if (!NOTES_EMAIL || !NOTES_PASSWORD) {
   console.error("Set NOTES_EMAIL and NOTES_PASSWORD, for example in mcp/.env (see .env.example).");
   process.exit(1);
 }
-if (!URL.canParse(NOTES_API_URL)) {
-  console.error("NOTES_API_URL is not a valid URL.");
+if (!isSafeApiUrl(NOTES_API_URL)) {
+  console.error("NOTES_API_URL must be an https:// URL, or http:// on this computer.");
   process.exit(1);
 }
 

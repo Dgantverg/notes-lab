@@ -1,6 +1,6 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NotesApi } from "./api.js";
+import { isSafeApiUrl, NotesApi } from "./api.js";
 import { createServer } from "./server.js";
 
 const EMAIL = "one@example.com";
@@ -17,6 +17,7 @@ class FakeApi {
   notes: object[] = [];
   logins = 0;
   listCalls = 0;
+  redirectModes = new Set<string | undefined>();
   acceptedPassword = PASSWORD;
   down = false;
   private validToken = "";
@@ -24,6 +25,7 @@ class FakeApi {
   expireToken() { this.validToken = "expired"; }
 
   fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    this.redirectModes.add(init?.redirect);
     if (this.down) throw new TypeError("fetch failed");
     const { pathname } = new URL(String(input));
     if (pathname === "/api/auth/login" && init?.method === "POST") {
@@ -110,6 +112,17 @@ describe("notes MCP server", () => {
     expect((await get("not-an-id")).isError).toBe(true);
     expect((await search("x".repeat(201))).isError).toBe(true);
     expect(fake.logins).toBe(0);
+  });
+
+  it("never sends the password over plain HTTP to another host or along a redirect", async () => {
+    for (const url of ["https://notes.example.com", "http://localhost:3001", "http://127.0.0.1:3001", "http://[::1]:3001"]) {
+      expect(isSafeApiUrl(url), url).toBe(true);
+    }
+    for (const url of ["http://notes.example.com", "http://localhost.example.com", "file:///tmp/x", "nonsense"]) {
+      expect(isSafeApiUrl(url), url).toBe(false);
+    }
+    await search("a");
+    expect([...fake.redirectModes]).toEqual(["error"]);
   });
 
   it("logs in once, also for parallel calls, and reuses the token", async () => {

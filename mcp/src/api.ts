@@ -20,6 +20,13 @@ export interface ApiOptions {
   fetch?: typeof fetch;
 }
 
+// The password is sent to this URL, so plain HTTP is only allowed on this computer.
+export function isSafeApiUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const { protocol, hostname } = new URL(value);
+  return protocol === "https:" || (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));
+}
+
 // Talks to the notes REST API as one user. Error messages reach the AI model,
 // so they must never contain the credentials or the token.
 export class NotesApi {
@@ -75,7 +82,11 @@ export class NotesApi {
   private async send(path: string, init: RequestInit): Promise<Response> {
     const request = this.options.fetch ?? fetch;
     try {
-      return await request(new URL(path, this.options.baseUrl), { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      return await request(new URL(path, this.options.baseUrl), {
+        ...init,
+        redirect: "error", // a redirect could send the password to another host
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
     } catch {
       throw new Error("Cannot reach the notes API. Check that it is running and that NOTES_API_URL is correct.");
     }

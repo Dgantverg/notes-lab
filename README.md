@@ -19,7 +19,7 @@ Needs Node 20.6+ and Docker.
 
 ```bash
 docker compose up                      # terminal 1: LocalStack + creates bucket and table
-cp api/.env.example api/.env          # once: local config (set your own JWT_SECRET)
+cp api/.env.example api/.env          # once: local config; then set JWT_SECRET (openssl rand -base64 32)
 cd api && npm install && npm run dev   # terminal 2: API on :3001
 cd web && npm install && npm run dev   # terminal 3: Nuxt on :3000
 ```
