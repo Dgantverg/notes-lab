@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from factory import agents, guardrails, project, roles, sandbox, security
+from factory import agents, guardrails, project, roles, sandbox, security, workspace
 from factory import run as factory_run
 from factory import state as st
 from factory.agents import AgentResult, parse_cli_output
@@ -114,14 +114,20 @@ class FakeWorld:
     """A fake repo, test runner and agent team, so the orchestrator runs offline."""
 
     def __init__(self, monkeypatch, tmp_path, *, plans, builders=(), reviews=(), securities=(), tests=None, risk="Low"):
-        self.files = {"api/src/notes.test.ts": ORIGINAL_TESTS, "web/stores/notes.ts": "x = 1\n"}
+        self.repo = tmp_path / "repo"
+        write(self.repo, "api/src/notes.test.ts", text=ORIGINAL_TESTS)
+        write(self.repo, "web/stores/notes.ts", text="x = 1\n")
+        write(self.repo, ".gitignore", text=".env\nnode_modules/\n")
+        write(self.repo, "api/.env", "api/.env.local", text="PRIVATE")  # git does not ignore the second one
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        self.folders = []  # where each agent worked
         self.plans, self.builders, self.reviews = list(plans), list(builders), list(reviews)
         self.securities = list(securities)
         self.tests = list(tests or [])
         self.builder_text = "built"
         self.calls = []  # (role, prompt)
         monkeypatch.setattr(agents, "run_agent", self.run_agent)
-        monkeypatch.setattr(factory_run, "take_snapshot", lambda: dict(self.files))
+        monkeypatch.setattr(factory_run, "REPO", self.repo)
         monkeypatch.setattr(factory_run, "run_checks", self.run_checks)
         monkeypatch.setattr(factory_run, "is_interactive", lambda: False)
         monkeypatch.setattr(factory_run, "RUNS", tmp_path / "runs")
@@ -131,18 +137,20 @@ class FakeWorld:
 
     def run_agent(self, role, prompt, **kwargs):
         self.calls.append((role, prompt))
+        self.folders.append(kwargs["cwd"])
         if role == "planner":
             return agents.AgentResult(role, "", structured=self.plans.pop(0), cost_usd=0.1)
         if role == "builder":
             change = self.builders.pop(0) if self.builders else None
             if change:
-                change(self.files)
+                change(kwargs["cwd"])
             return agents.AgentResult(role, self.builder_text, cost_usd=0.2)
         if role == "security":
             return agents.AgentResult(role, "", structured=self.securities.pop(0), cost_usd=0.05)
         return agents.AgentResult(role, "", structured=self.reviews.pop(0), cost_usd=0.05)
 
-    def run_checks(self):
+    def run_checks(self, folder):
+        self.checked = folder
         passed = self.tests.pop(0) if self.tests else True
         return passed, "1 passed" if passed else "1 failed"
 
@@ -161,7 +169,7 @@ def args(**overrides):
 
 
 def edit(path, text):
-    return lambda files: files.__setitem__(path, text)
+    return lambda folder: write(folder, path, text=text)
 
 
 def test_run_without_terminal_pauses_for_approval(monkeypatch, tmp_path):
@@ -378,9 +386,9 @@ def test_every_agent_gets_a_complete_prompt_and_the_hidden_files(monkeypatch):
     seen = []
     monkeypatch.setattr(agents, "run_agent", lambda role, prompt, **kw: seen.append((role, kw)))
     roles.plan("NL-99", "text", [])
-    roles.build("NL-99", "text", PLAN, None, 1)
-    roles.review("NL-99", "text", PLAN, None, "", "")
-    roles.review_security("NL-99", "text", [], None, "", "")
+    roles.build("NL-99", "text", PLAN, None, 1, cwd=roles.REPO)
+    roles.review("NL-99", "text", PLAN, None, "", "", cwd=roles.REPO)
+    roles.review_security("NL-99", "text", [], None, "", "", cwd=roles.REPO)
     assert [role for role, _ in seen] == ["planner", "builder", "reviewer", "security"]
     for role, options in seen:
         assert project.NAME in options["system_prompt"]
@@ -395,11 +403,11 @@ def test_checks_run_all_commands_and_report_failures(monkeypatch):
     ok, bad = f"{sys.executable} -c 'print(1)'", f"{sys.executable} -c 'raise SystemExit(\"broken\")'"
     monkeypatch.setattr(sandbox, "wrap", lambda command, repo, temp: command)  # also runs on Linux, in CI
     monkeypatch.setattr(project, "CHECKS", (bad, ok))
-    passed, output = factory_run.run_checks()
+    passed, output = factory_run.run_checks(roles.REPO)
     assert not passed
     assert f"FAIL  {bad}" in output and f"pass  {ok}" in output and "\nbroken" in output
     monkeypatch.setattr(project, "CHECKS", (ok,))
-    assert factory_run.run_checks()[0]
+    assert factory_run.run_checks(roles.REPO)[0]
 
 
 def test_checks_cover_all_three_apps():
@@ -412,7 +420,7 @@ def test_checks_cover_all_three_apps():
 
 def test_a_check_that_hangs_fails(monkeypatch):
     monkeypatch.setattr(sandbox, "wrap", lambda command, repo, temp: command)
-    assert factory_run.run_check(f"{sys.executable} -c 'import time; time.sleep(9)'", timeout_s=0.2) == (
+    assert factory_run.run_check(f"{sys.executable} -c 'import time; time.sleep(9)'", roles.REPO, timeout_s=0.2) == (
         False, "stopped after 0.2 seconds")
 
 
@@ -431,9 +439,9 @@ def agent_command(monkeypatch, call):
 
 @pytest.mark.parametrize("role, call, tools", [
     ("planner", lambda: roles.plan("NL-99", "text", []), "Read,Grep,Glob"),
-    ("builder", lambda: roles.build("NL-99", "text", PLAN, None, 1), "Read,Grep,Glob,Edit,Write,Bash"),
-    ("reviewer", lambda: roles.review("NL-99", "text", PLAN, None, "", ""), "Read,Grep,Glob"),
-    ("security", lambda: roles.review_security("NL-99", "text", [], None, "", ""), "Read,Grep,Glob"),
+    ("builder", lambda: roles.build("NL-99", "text", PLAN, None, 1, cwd=roles.REPO), "Read,Grep,Glob,Edit,Write,Bash"),
+    ("reviewer", lambda: roles.review("NL-99", "text", PLAN, None, "", "", cwd=roles.REPO), "Read,Grep,Glob"),
+    ("security", lambda: roles.review_security("NL-99", "text", [], None, "", "", cwd=roles.REPO), "Read,Grep,Glob"),
 ])
 def test_agents_start_without_anything_personal(monkeypatch, role, call, tools):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "private")
@@ -456,27 +464,124 @@ def test_agent_that_hangs_is_an_error(monkeypatch):
     assert roles.plan("NL-99", "text", []).is_error
 
 
+# --- the copies the Builder works in -------------------------------------------------
+
+
+def tree(folder):
+    return {p.relative_to(folder).as_posix(): p.read_text() for p in folder.rglob("*")
+            if p.is_file() and ".git" not in p.parts}
+
+
+def test_builder_never_works_in_the_repository(monkeypatch, tmp_path):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], risk="High", builders=[edit("web/stores/notes.ts", "x = 2\n")],
+                      reviews=[review("approve")], securities=[security_review()])
+    assert run_to_end(world)[0] == 0
+    _, builder, reviewer, security_reviewer = world.folders
+    assert builder != world.repo and reviewer == security_reviewer == world.checked
+    assert reviewer not in (builder, world.repo)
+    assert not builder.exists() and not reviewer.exists()  # deleted afterwards
+    assert (world.repo / "web/stores/notes.ts").read_text() == "x = 2\n"
+
+
+def test_planted_files_never_reach_the_repository_or_the_checks(monkeypatch, tmp_path):
+    seen = {}
+
+    def plant(folder):
+        assert not list(folder.rglob(".env*"))
+        write(folder, "node_modules/supports-color/index.js", "api/dist/index.js", "api/node_modules/x/index.js")
+        write(folder, "web/stores/notes.ts", text="x = 2\n")
+
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], builders=[plant], reviews=[review("approve")])
+    before = tree(world.repo)
+    monkeypatch.setattr(factory_run, "run_checks", lambda folder: seen.update(tree(folder)) or (True, "ok"))
+    assert run_to_end(world)[0] == 0
+    assert tree(world.repo) == {**before, "web/stores/notes.ts": "x = 2\n"}
+    assert not [name for name in seen if "node_modules" in name or "dist" in name or ".env" in name]
+
+
+def test_failed_run_leaves_the_repository_untouched(monkeypatch, tmp_path):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], builders=[edit("web/stores/notes.ts", "x = 2\n")],
+                      tests=[False] * 3)
+    before = tree(world.repo)
+    assert run_to_end(world)[0] == 1
+    assert tree(world.repo) == before
+    assert "+x = 2" in (world.run_dir() / "changes.diff").read_text()
+
+
+def test_file_restored_in_a_later_round_is_restored_everywhere(monkeypatch, tmp_path):
+    def restore(folder):
+        write(folder, "web/stores/notes.ts", text="x = 1\n")
+        write(folder, "web/stores/other.ts", text="y = 1\n")
+
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], builders=[edit("web/stores/notes.ts", "x = 9\n"), restore],
+                      tests=[False, True], reviews=[review("approve")])
+    before = tree(world.repo)
+    assert run_to_end(world)[0] == 0
+    assert tree(world.repo) == {**before, "web/stores/other.ts": "y = 1\n"}
+
+
+def test_change_after_the_builder_finished_is_not_accepted(monkeypatch, tmp_path):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], builders=[edit("web/stores/notes.ts", "x = 2\n")])
+    before, real = tree(world.repo), workspace.transfer
+
+    def late_write(source, target, names):
+        write(source, "web/stores/notes.ts", text="x = 666\n")
+        real(source, target, names)
+
+    monkeypatch.setattr(workspace, "transfer", late_write)
+    code, state, _ = run_to_end(world, max_rounds=0)
+    assert code == 1 and "left running" in str(state["timeline"])
+    assert "reviewer" not in world.roles_called() and tree(world.repo) == before
+
+
+def test_links_are_sent_back(monkeypatch, tmp_path):
+    def link(folder):
+        (folder / "web/stores/secret.ts").symlink_to(tmp_path / "repo/api/.env")
+
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], builders=[link])
+    assert run_to_end(world)[0] == 1
+    assert "Links are not allowed: web/stores/secret.ts" in world.calls[2][1]
+    assert not (world.repo / "web/stores/secret.ts").is_symlink()
+
+
+def test_your_own_changes_are_never_overwritten(monkeypatch, tmp_path):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], reviews=[review("approve")])
+
+    def build(folder):
+        write(folder, "web/stores/notes.ts", "web/stores/new.ts", text="x = 2\n")
+        write(world.repo, "web/stores/notes.ts", text="mine\n")  # you edit it during the run
+
+    world.builders = [build]
+    code, state, _ = run_to_end(world)
+    assert code == 1 and "web/stores/notes.ts" in state["failure_reason"]
+    assert (world.repo / "web/stores/notes.ts").read_text() == "mine\n"
+    assert not (world.repo / "web/stores/new.ts").exists()  # all or nothing
+
+
+@pytest.mark.parametrize("name", ["api/package.json", "factory/run.py", "web/stores/../../factory/run.py"])
+def test_only_allowed_paths_can_be_copied(tmp_path, name):
+    with pytest.raises(PermissionError):
+        workspace.transfer(tmp_path, tmp_path, [name])
+
+
 # --- the sandbox for code the Builder wrote -----------------------------------------
 
 
 def test_builder_shell_is_sandboxed_without_a_way_out(tmp_path):
-    write(tmp_path, "api/package.json", "api/src/app.ts", "web/app.vue", "web/nuxt.config.ts", "web/node_modules/x/a.js",
-          "factory/run.py", ".git/config")
     box = sandbox.claude_settings(tmp_path)["sandbox"]
     assert box["enabled"] and box["failIfUnavailable"]
     assert box["allowUnsandboxedCommands"] is False and "excludedCommands" not in box
     assert box["network"]["allowedDomains"] == [] and box["network"]["strictAllowlist"]
     files, root = box["filesystem"], tmp_path.resolve()
     assert {f"{root}/**/.env", f"{root}/**/.env.*", str(sandbox.HOMES)} <= set(files["denyRead"])
-    assert set(files["denyWrite"]) == {str(root / name) for name in (
-        ".git", "factory", "api/package.json", "web/nuxt.config.ts", "web/node_modules")}
+    assert files["allowWrite"] == ["~/Library/Application Support/vitest"]  # and its own copy
 
 
 def test_checks_never_run_without_a_sandbox(monkeypatch, tmp_path, capsys):
     world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN])
     monkeypatch.setattr(sandbox, "available", lambda: False)
     with pytest.raises(RuntimeError):
-        factory_run.run_check("true")
+        factory_run.run_check("true", tmp_path)
     assert factory_run.main(["run", str(world.ticket)]) == 2
     assert "macOS" in capsys.readouterr().err and world.calls == []
 
@@ -500,6 +605,8 @@ def test_checks_get_a_small_environment(monkeypatch, tmp_path):
     ('echo x > "$TMPDIR/a"', True),
     ("security list-keychains", False),
     ("curl -s -m 3 http://1.1.1.1", False),
+    ('ln api/.env "$TMPDIR/b" && cat "$TMPDIR/b"', False),
+    ('ln ../outside.txt "$TMPDIR/c" && cat "$TMPDIR/c"', False),
 ])
 def test_what_a_check_can_reach(tmp_path, script, allowed):
     repo, temp = tmp_path / "repo", tmp_path / "temp"
@@ -823,7 +930,7 @@ def test_secret_goes_back_to_the_builder_and_is_never_written_down(monkeypatch, 
         reviews=[review("approve")],
     )
     world.builder_text = f"built with {FAKE_TOKEN}"
-    monkeypatch.setattr(factory_run, "run_checks", lambda: (True, f"printed {FAKE_TOKEN}"))
+    monkeypatch.setattr(factory_run, "run_checks", lambda folder: (True, f"printed {FAKE_TOKEN}"))
     code, state, _ = run_to_end(world)
     assert code == 0
     assert world.roles_called() == ["planner", "builder", "builder", "builder", "reviewer"]  # no review of a leaked secret

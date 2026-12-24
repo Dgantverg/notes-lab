@@ -73,6 +73,8 @@ def build(
     round_no: int,
     feedback: str | None = None,
     diff: str = "",
+    *,
+    cwd: Path,
     **opts,
 ) -> AgentResult:
     prompt = (
@@ -86,7 +88,7 @@ def build(
             f"\n## Round {round_no}: fix these problems from the previous round\n{feedback}\n"
             f"\n## Your changes so far\n```diff\n{diff or '(none)'}\n```\n"
         )
-    return _run("builder", prompt, BUILDER_TOOLS, None, opts)
+    return _run("builder", prompt, BUILDER_TOOLS, None, opts, cwd=cwd)
 
 
 def review(
@@ -96,7 +98,8 @@ def review(
     approval_note: str | None,
     diff: str,
     checks: str,
-    cwd: Path = REPO,
+    *,
+    cwd: Path,
     **opts,
 ) -> AgentResult:
     prompt = (
@@ -117,7 +120,8 @@ def review_security(
     approval_note: str | None,
     diff: str,
     reason: str,
-    cwd: Path = REPO,
+    *,
+    cwd: Path,
     **opts,
 ) -> AgentResult:
     """Check the change for security problems. Gets no summaries from the Builder or the Reviewer."""

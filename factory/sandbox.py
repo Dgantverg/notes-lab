@@ -7,9 +7,10 @@ two places, and both are contained:
 - When Python runs the checks: `wrap` puts them in the sandbox built into macOS.
 - When the Builder runs them: `claude_settings` turns on Claude Code's sandbox.
 
-In both, a check can read this repository except `.env` files, cannot read the
-rest of your home folder, and cannot reach the internet. There is no fallback:
-without a sandbox nothing runs.
+In both, a check can read its copy of the repository (see workspace.py), cannot
+read your home folder, and cannot reach the internet. The Builder's shell can
+write anywhere in its own copy, which is why it never works in the real
+repository. There is no fallback: without a sandbox nothing runs.
 """
 
 from __future__ import annotations
@@ -81,26 +82,8 @@ def check_env(temp: Path) -> dict[str, str]:
     }
 
 
-def protected(repo: Path) -> list[Path]:
-    """Everything in the repository outside the folders the Builder may change."""
-    allowed = [repo / p for p in (*project.IN_SCOPE, *project.CHECKS_WRITE)]
-    found = []
-
-    def visit(folder: Path) -> None:
-        for path in sorted(folder.iterdir()):
-            if path in allowed:
-                continue
-            if path.is_dir() and any(p.is_relative_to(path) for p in allowed):
-                visit(path)
-            else:
-                found.append(path)
-
-    visit(repo)
-    return found
-
-
 def claude_settings(repo: Path) -> dict:
-    """Settings that keep an agent's shell commands in Claude Code's sandbox."""
+    """Settings that keep an agent's shell commands in Claude Code's sandbox. `repo` is where the agent works."""
     repo = repo.resolve()
     vitest = "~/Library/Application Support/vitest"  # Vitest does not start without its own token there
     nuxt = "~/.nuxtrc"  # Nuxt stops if it may not look for this file
@@ -113,7 +96,6 @@ def claude_settings(repo: Path) -> dict:
             "filesystem": {
                 "denyRead": [str(HOMES), "/Volumes", *(f"{repo}/{pattern}" for pattern in project.HIDDEN)],
                 "allowRead": [str(repo), vitest, nuxt, *map(str, node_folder())],
-                "denyWrite": [str(path) for path in protected(repo)],
                 "allowWrite": [vitest],
             },
             "network": {"allowedDomains": [], "strictAllowlist": True, "allowLocalBinding": True},

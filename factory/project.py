@@ -73,5 +73,8 @@ CHECKS = tuple(
     for command in (f"npm --prefix {app} run typecheck", f"npm --prefix {app} test")
 )
 
-# The only places in the repository the checks may write to.
+# The only places the checks may write to.
 CHECKS_WRITE = ("web/.nuxt",)
+
+# Installed packages. Git ignores them, but the copies the Builder works in need them.
+DEPENDENCIES = ("api/node_modules", "web/node_modules", "mcp/node_modules")
