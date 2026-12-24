@@ -10,7 +10,8 @@ Copy `pipeline/` and `tests/test_pipeline.py` from the agent workshop project in
 
 - `python3 -m factory --help` lists run, approve, feedback, reject and metrics
 - The ported offline tests pass without an API key or network access
-- No `converter/` paths remain, except in the eval, which NL-10 replaces
+- No `converter/` paths remain. The eval stays out until NL-10, and `solo` is dropped because it edits code without an approval
+- The factory refuses to run agents until NL-3, NL-4 and NL-13 are done
 - The factory uses only the Python standard library at runtime
 - The Builder still cannot run without a recorded human approval
 
