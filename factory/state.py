@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .agents import AgentResult
+from .security import redact
 
 # planning -> awaiting_approval -> (approved -> building -> done | failed) | rejected
 STATUSES = {"planning", "awaiting_approval", "approved", "rejected", "building", "done", "failed"}
@@ -32,6 +33,7 @@ def new_state(ticket: str, ticket_text: str) -> dict:
         "agents": [],  # AgentResult dicts, in call order
         "timeline": [],  # [{time, step, detail}]
         "guardrails": None,
+        "security": None,  # {reason, review}: reason is None when the review was skipped
         "final_tests": None,  # {passed, output}
         "failure_reason": None,
         "created": now(),
@@ -47,7 +49,7 @@ def load(run_dir: Path) -> dict:
 
 
 def save(run_dir: Path, state: dict) -> None:
-    path(run_dir).write_text(json.dumps(state, indent=2))
+    path(run_dir).write_text(json.dumps(redact(state), indent=2))
 
 
 def set_status(state: dict, status: str) -> None:

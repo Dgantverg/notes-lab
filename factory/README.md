@@ -1,14 +1,14 @@
 # Factory
 
-Turns a ticket into tested code with three AI agents. It is a development tool and never ships with the app.
+Turns a ticket into tested code with four AI agents. It is a development tool and never ships with the app.
 
 ```
-Planner (read-only) -> you approve -> Builder -> Python checks -> Reviewer (read-only)
-                                        ^______________|______________|
-                                         sent back at most twice
+Planner -> you approve -> Builder -> Python checks -> Reviewer -> Security Reviewer
+                             ^_____________|______________|______________|
+                                      sent back at most twice
 ```
 
-Each agent is a headless Claude Code call (`claude -p`) with only the tools its role needs. Python, not an agent, decides whether the checks pass. The factory never commits, pushes or merges.
+Only the Builder can change files. Each agent is a headless Claude Code call (`claude -p`) with only the tools its role needs. Python, not an agent, decides whether the checks pass. The factory never commits, pushes or merges.
 
 > **Not ready for real tickets yet.** `run`, `approve` and `feedback` refuse to start until the tickets in `OPEN_TICKETS` (`project.py`) are done.
 
@@ -22,15 +22,25 @@ python3 -m factory run tickets/NL-6.md
 
 Without a terminal it stops after planning and prints the commands to approve, give feedback or reject. Each run writes its plan, report, diff and quality score to `factory/runs/`, which git ignores.
 
+## Security step
+
+- A ticket without a Security section is refused, and every plan names its risks before you approve it.
+- Python scans each change for likely secrets. A match goes back to the Builder, and saved reports never contain the secret.
+- Python decides whether the Security Reviewer runs: when the ticket or the plan says medium or high, or when a sensitive file or risky code changed (`SENSITIVE` and `RISKY_CODE` in `project.py`). An agent can raise the risk, but not lower it.
+- The Security Reviewer uses the checklist in `tickets/SECURITY.md` and does not see what the other agents say about the change. A high finding blocks the change; medium and low ones are listed in the report for you.
+
+The scan finds common secret formats, not every secret, and an AI reviewer can miss things. Read the diff before you commit.
+
 ## Files
 
 | File | What it does |
 |---|---|
 | `project.py` | Everything specific to notes-lab: allowed paths, hidden files, file types, check commands |
 | `run.py` | The flow and the command line |
-| `roles.py`, `prompts/` | The three agents and their permissions |
+| `roles.py`, `prompts/` | The four agents and their permissions |
 | `agents.py` | Calls `claude -p` and reads its result |
 | `guardrails.py` | Finds changed tests and files outside the allowed paths |
+| `security.py` | Secret scan, and the rules for when a security review runs and blocks |
 | `schemas.py`, `state.py` | The plan and review format, and the saved state of a run |
 | `metrics.py`, `report.py` | Quality score and report |
 

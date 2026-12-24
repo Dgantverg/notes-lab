@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .agents import AgentResult
 from .metrics import compute_metrics, render_metrics
+from .security import redact
 from .state import agent_results, current_plan
 
 
@@ -20,6 +21,7 @@ def render_plan(plan: dict, version: int) -> str:
     changed_tests = "\n".join(
         f"- `{t['test']}`: {t['why']}" for t in plan["existing_tests_to_change"]
     ) or "- none"
+    risks = "\n".join(f"- {r['risk']}\n  - Covered by: {r['covered_by']}" for r in plan["security"]["risks"]) or "- none"
     criteria = "\n".join(
         f"| {c['criterion']} | {c['how_verified']} |" for c in plan["criteria_map"]
     )
@@ -34,6 +36,9 @@ def render_plan(plan: dict, version: int) -> str:
 
 ### Conflicts
 {conflicts}
+
+### Security (risk: {plan['security']['risk']})
+{risks}
 
 ### Steps
 {_bullets(plan['steps'])}
@@ -74,6 +79,32 @@ Findings:
 Unplanned changes: {', '.join(review['unplanned_changes']) or 'none'}
 Weakened tests: {', '.join(review['weakened_tests']) or 'none'}
 """
+
+
+def render_security(review: dict) -> str:
+    checks = "\n".join(f"| {c['result']} | {c['check']} | {c['evidence']} |" for c in review["checklist"])
+    findings = "\n".join(
+        f"- **{f['severity']}** `{f['file']}`: {f['issue']}\n  - Fix: {f['fix']}" for f in review["findings"]
+    ) or "- none"
+    return f"""**Verdict: {review['verdict']}**
+
+| Result | Check | Evidence |
+| --- | --- | --- |
+{checks}
+
+Findings:
+{findings}
+"""
+
+
+def _security_section(state: dict) -> str:
+    security = state.get("security")
+    if not security:
+        return "Not reached: the last build round was not accepted before this step."
+    if not security["reason"]:
+        return "Skipped: the ticket and the plan say low risk, and no sensitive file or risky code changed."
+    review = render_security(security["review"]) if security["review"] else "The Security Reviewer gave no verdict."
+    return f"Reviewed because {security['reason']}.\n\n{review}"
 
 
 def format_cost_table(results: list[AgentResult]) -> str:
@@ -152,6 +183,10 @@ def write_report(run_dir: Path, state: dict, files: str = "(no changes)") -> Pat
 
 {_agent_sections(state)}
 
+## Security review
+
+{_security_section(state)}
+
 ## Final checks (run by Python, not an agent)
 
 {tests_text}
@@ -173,7 +208,7 @@ Full diff: `changes.diff` in this folder.
 {format_cost_table(agent_results(state))}
 """
     out = run_dir / "report.md"
-    out.write_text(report)
+    out.write_text(redact(report))
     return out
 
 

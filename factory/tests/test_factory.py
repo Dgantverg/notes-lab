@@ -6,19 +6,21 @@ Python tests. NL-3 replaces both with Vitest.
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from factory import agents, guardrails, project, roles
+from factory import agents, guardrails, project, roles, security
 from factory import run as factory_run
 from factory import state as st
 from factory.agents import AgentResult, parse_cli_output
 from factory.guardrails import diff_snapshots
 from factory.metrics import compute_metrics
 from factory.report import format_cost_table
+from factory.schemas import SECURITY_SCHEMA
 
 
 def test_parse_cli_output_reads_cost_and_tokens():
@@ -95,12 +97,13 @@ PLAN = {
     "files_to_change": ["web/stores/notes.ts"],
     "tests_to_add": ["test_search_ignores_case"],
     "existing_tests_to_change": [],
+    "security": {"risk": "low", "risks": []},
     "criteria_map": [{"criterion": "search ignores case", "how_verified": "test_search_ignores_case"}],
 }
 
 
 def review(verdict, issue="The search is case-sensitive."):
-    findings = [] if verdict == "approve" else [{"severity": "high", "file": "api/src/app.ts", "issue": issue}]
+    findings = [] if verdict == "approve" else [{"severity": "high", "file": "web/stores/notes.ts", "issue": issue}]
     return {
         "verdict": verdict,
         "criteria": [{"criterion": "search ignores case", "met": verdict == "approve", "evidence": "test"}],
@@ -113,10 +116,12 @@ def review(verdict, issue="The search is case-sensitive."):
 class FakeWorld:
     """A fake repo, test runner and agent team, so the orchestrator runs offline."""
 
-    def __init__(self, monkeypatch, tmp_path, *, plans, builders=(), reviews=(), tests=None):
-        self.files = {"api/src/test_notes.py": ORIGINAL_TESTS, "api/src/app.ts": "x = 1\n"}
+    def __init__(self, monkeypatch, tmp_path, *, plans, builders=(), reviews=(), securities=(), tests=None, risk="Low"):
+        self.files = {"api/src/test_notes.py": ORIGINAL_TESTS, "web/stores/notes.ts": "x = 1\n"}
         self.plans, self.builders, self.reviews = list(plans), list(builders), list(reviews)
+        self.securities = list(securities)
         self.tests = list(tests or [])
+        self.builder_text = "built"
         self.calls = []  # (role, prompt)
         monkeypatch.setattr(agents, "run_agent", self.run_agent)
         monkeypatch.setattr(factory_run, "take_snapshot", lambda: dict(self.files))
@@ -125,7 +130,7 @@ class FakeWorld:
         monkeypatch.setattr(factory_run, "RUNS", tmp_path / "runs")
         monkeypatch.setattr(project, "OPEN_TICKETS", ())
         self.ticket = tmp_path / "NL-99.md"
-        self.ticket.write_text("# NL-99: Search notes\n")
+        self.ticket.write_text(f"# NL-99: Search notes\n\n## Security\n\n**Risk:** {risk}\n")
 
     def run_agent(self, role, prompt, **kwargs):
         self.calls.append((role, prompt))
@@ -135,7 +140,9 @@ class FakeWorld:
             change = self.builders.pop(0) if self.builders else None
             if change:
                 change(self.files)
-            return agents.AgentResult(role, "built", cost_usd=0.2)
+            return agents.AgentResult(role, self.builder_text, cost_usd=0.2)
+        if role == "security":
+            return agents.AgentResult(role, "", structured=self.securities.pop(0), cost_usd=0.05)
         return agents.AgentResult(role, "", structured=self.reviews.pop(0), cost_usd=0.05)
 
     def run_checks(self):
@@ -183,7 +190,7 @@ def test_reject_never_calls_the_builder(monkeypatch, tmp_path):
 def test_approve_builds_reviews_and_reports(monkeypatch, tmp_path):
     world = FakeWorld(
         monkeypatch, tmp_path, plans=[PLAN],
-        builders=[edit("api/src/app.ts", "x = 2\n")], reviews=[review("approve")],
+        builders=[edit("web/stores/notes.ts", "x = 2\n")], reviews=[review("approve")],
     )
     factory_run.cmd_run(args(ticket=world.ticket))
     assert factory_run.cmd_approve(args(run_dir=world.run_dir(), note="keep the API unchanged")) == 0
@@ -200,7 +207,7 @@ def test_approve_builds_reviews_and_reports(monkeypatch, tmp_path):
 def test_review_findings_send_work_back_to_builder(monkeypatch, tmp_path):
     world = FakeWorld(
         monkeypatch, tmp_path, plans=[PLAN],
-        builders=[edit("api/src/app.ts", "x = 3\n"), edit("api/src/app.ts", "x = 2\n")],
+        builders=[edit("web/stores/notes.ts", "x = 3\n"), edit("web/stores/notes.ts", "x = 2\n")],
         reviews=[review("changes_requested"), review("approve")],
     )
     factory_run.cmd_run(args(ticket=world.ticket))
@@ -319,7 +326,7 @@ def test_metrics_round_penalty_and_failed_runs_score_zero():
 def test_one_line_approval_note(monkeypatch, tmp_path):
     world = FakeWorld(
         monkeypatch, tmp_path, plans=[PLAN],
-        builders=[edit("api/src/app.ts", "x = 2\n")], reviews=[review("approve")],
+        builders=[edit("web/stores/notes.ts", "x = 2\n")], reviews=[review("approve")],
     )
     monkeypatch.setattr(factory_run, "is_interactive", lambda: True)
     answers = iter(["a keep the API unchanged"])
@@ -375,10 +382,11 @@ def test_every_agent_gets_a_complete_prompt_and_the_hidden_files(monkeypatch):
     roles.plan("NL-99", "text", [])
     roles.build("NL-99", "text", PLAN, None, 1)
     roles.review("NL-99", "text", PLAN, None, "", "")
-    assert [role for role, _ in seen] == ["planner", "builder", "reviewer"]
+    roles.review_security("NL-99", "text", [], None, "", "")
+    assert [role for role, _ in seen] == ["planner", "builder", "reviewer", "security"]
     for role, options in seen:
         assert project.NAME in options["system_prompt"]
-        assert not [p for p in ("{project}", "{scope}", "{checks}") if p in options["system_prompt"]]
+        assert not [p for p in ("{project}", "{scope}", "{checks}", "{checklist}") if p in options["system_prompt"]]
         assert options["disallowed_tools"] == roles.HIDDEN
         assert (options["allowed_tools"] == roles.READ_ONLY) == (role != "builder")
 
@@ -399,3 +407,160 @@ def test_snapshot_skips_dependencies_and_never_reads_env_files(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("text")
     assert list(guardrails.snapshot(tmp_path)) == ["api/src/app.ts", "web/pages/index.vue"]
+
+
+# --- the security step --------------------------------------------------------------
+
+FAKE_TOKEN = "ghp_" + "a1B2" * 9  # built here, so the file itself holds no token
+
+
+def security_review(*severities, verdict=None):
+    return {
+        "verdict": verdict or ("changes_requested" if "high" in severities else "approve"),
+        "checklist": [{"check": "Access", "result": "ok", "evidence": "app.ts:1"}],
+        "findings": [
+            {"severity": s, "file": "api/src/app.ts", "issue": f"A {s} problem.", "fix": "Check the owner."}
+            for s in severities
+        ],
+    }
+
+
+def run_to_end(world, **kw):
+    assert factory_run.cmd_run(args(ticket=world.ticket)) == 0
+    code = factory_run.cmd_approve(args(run_dir=world.run_dir(), **kw))
+    return code, st.load(world.run_dir()), (world.run_dir() / "report.md").read_text()
+
+
+def test_ticket_without_a_security_section_is_refused(monkeypatch, tmp_path, capsys):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN])
+    for text in ("# T\n", "# T\n\n**Risk:** Low\n", "# T\n\n## Security\n\nTo do\n", "# T\n\n## Security\n\n## More\n\n**Risk:** Low\n"):
+        world.ticket.write_text(text)
+        assert factory_run.cmd_run(args(ticket=world.ticket)) == 2
+    assert "Security" in capsys.readouterr().err
+    assert world.calls == [] and not (tmp_path / "runs").exists()
+
+
+def test_every_open_ticket_and_the_template_name_a_risk():
+    tickets = [p for p in (roles.REPO / "tickets").glob("*.md") if re.fullmatch(r"NL-\d+\.md|TEMPLATE\.md", p.name)]
+    missing = [p.name for p in tickets if security.ticket_risk(p.read_text()) is None]
+    assert missing == ["NL-1.md"]  # finished before the security step existed
+
+
+def test_plan_shows_the_risks_before_approval(monkeypatch, tmp_path):
+    plan = dict(PLAN, security={"risk": "high", "risks": [{"risk": "Reads another user's note", "covered_by": "owner test"}]})
+    world = FakeWorld(monkeypatch, tmp_path, plans=[plan])
+    factory_run.cmd_run(args(ticket=world.ticket))
+    text = (world.run_dir() / "plan.md").read_text()
+    assert "risk: high" in text and "Reads another user's note" in text and "owner test" in text
+
+
+def test_low_risk_change_skips_the_security_reviewer(monkeypatch, tmp_path):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], builders=[edit("web/stores/notes.ts", "x = 2\n")],
+                      reviews=[review("approve")])
+    code, state, report = run_to_end(world)
+    assert code == 0 and state["status"] == "done"
+    assert "security" not in world.roles_called()
+    assert "Skipped: the ticket and the plan say low risk" in report
+
+
+@pytest.mark.parametrize("risk, plan_risk, path, text", [
+    ("Medium", "low", "web/stores/notes.ts", "x = 2\n"),
+    ("Low", "high", "web/stores/notes.ts", "x = 2\n"),
+    ("Low", "low", "api/src/app.ts", "x = 2\n"),  # wrongly low: note ownership lives here
+    ("Low", "low", "mcp/src/server.ts", "x = 2\n"),
+    ("Low", "low", "web/components/NoteCard.vue", '<p v-html="note.body" />\n'),  # wrongly low: risky code
+])
+def test_security_reviewer_runs_whatever_the_agents_claim(monkeypatch, tmp_path, risk, plan_risk, path, text):
+    plan = dict(PLAN, security={"risk": plan_risk, "risks": []})
+    world = FakeWorld(monkeypatch, tmp_path, plans=[plan], builders=[edit(path, text)], reviews=[review("approve")],
+                      securities=[security_review("low")], risk=risk)
+    code, state, report = run_to_end(world)
+    assert code == 0 and world.roles_called()[-1] == "security"
+    assert "Reviewed because" in report and "A low problem." in report  # open findings reach the human
+
+
+def test_high_finding_goes_back_to_the_builder(monkeypatch, tmp_path):
+    world = FakeWorld(
+        monkeypatch, tmp_path, plans=[PLAN], risk="High",
+        builders=[edit("api/src/app.ts", "x = 2\n"), edit("api/src/app.ts", "x = 3\n")],
+        reviews=[review("approve"), review("approve")],
+        # The agent says approve despite its high finding: Python still blocks it.
+        securities=[security_review("high", verdict="approve"), security_review()],
+    )
+    code, state, _ = run_to_end(world)
+    assert code == 0 and state["status"] == "done"
+    assert world.roles_called() == ["planner", "builder", "reviewer", "security", "builder", "reviewer", "security"]
+    assert "A high problem." in world.calls[4][1] and "Check the owner." in world.calls[4][1]
+
+
+def test_high_findings_stop_the_run_after_two_send_backs(monkeypatch, tmp_path):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], risk="High", reviews=[review("approve")] * 3,
+                      securities=[security_review("high")] * 3)
+    code, state, report = run_to_end(world)
+    assert code == 1 and state["status"] == "failed"
+    assert world.roles_called().count("builder") == 3
+    assert "A high problem." in report
+
+
+def test_no_security_verdict_is_not_an_approval(monkeypatch, tmp_path):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], risk="High", reviews=[review("approve")], securities=[None])
+    code, state, _ = run_to_end(world)
+    assert code == 1 and state["status"] == "failed"
+    assert state["failure_reason"] == "Security Reviewer gave no verdict"
+
+
+def test_security_reviewer_does_not_see_the_other_agents_words(monkeypatch, tmp_path):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], risk="High", builders=[edit("api/src/app.ts", "x = 2\n")],
+                      reviews=[review("approve")], securities=[security_review()])
+    run_to_end(world)
+    prompt = world.calls[-1][1]
+    assert "+x = 2" in prompt
+    assert "built" not in prompt and PLAN["summary"] not in prompt
+
+
+def test_secret_goes_back_to_the_builder_and_is_never_written_down(monkeypatch, tmp_path):
+    world = FakeWorld(
+        monkeypatch, tmp_path, plans=[PLAN],
+        builders=[edit("web/stores/notes.ts", f"x = 1\nconst t = '{FAKE_TOKEN}'"), None, edit("web/stores/notes.ts", "x = 2\n")],
+        reviews=[review("approve")],
+    )
+    world.builder_text = f"built with {FAKE_TOKEN}"
+    monkeypatch.setattr(factory_run, "run_checks", lambda: (True, f"printed {FAKE_TOKEN}"))
+    code, state, _ = run_to_end(world)
+    assert code == 0
+    assert world.roles_called() == ["planner", "builder", "builder", "builder", "reviewer"]  # no review of a leaked secret
+    assert "web/stores/notes.ts:2 (GitHub token)" in world.calls[2][1]
+    assert not [p for p in world.run_dir().iterdir() if FAKE_TOKEN in p.read_text()]
+    assert not [prompt for _, prompt in world.calls if FAKE_TOKEN in prompt]
+
+
+@pytest.mark.parametrize("line, kind", [
+    (f"const t = '{FAKE_TOKEN}'", "GitHub token"),
+    ("key = " + "AKIA" + "A1B2C3D4E5F6G7H8", "AWS access key"),
+    ("-----BEGIN " + "RSA PRIVATE KEY-----", "private key"),
+    ("JWT_" + "SECRET=" + "q9Zx81LmPw72Vb45Nc03", "hard-coded secret"),
+    ('"apiKey": "' + "q9Zx81LmPw72Vb45Nc03" + '"', "hard-coded secret"),
+])
+def test_scanner_finds_secrets(line, kind):
+    # No final line break: the last line must not hide behind the one before it.
+    diff = diff_snapshots({"a.ts": "old"}, {"a.ts": f"first\n{line}"})
+    assert security.find_secrets(diff) == [f"a.ts:2 ({kind})"]
+    assert security.find_secrets(diff_snapshots({"a.ts": f"first\n{line}"}, {"a.ts": "old"})) == []  # removing one is fine
+    assert f"[{kind} removed]" in security.redact(line)
+
+
+def test_scanner_accepts_the_repository_as_it_is():
+    assert security.find_secrets(diff_snapshots({}, guardrails.snapshot(roles.REPO))) == []
+
+
+def test_new_dependencies_are_reported():
+    before = {"api/package.json": '{"dependencies": {"zod": "1"}}'}
+    after = {"api/package.json": '{"dependencies": {"zod": "2"}, "devDependencies": {"left-pad": "1"}}'}
+    result = guardrails.check(before, after)
+    assert result["new_dependencies"] == ["api/package.json: left-pad"]
+    assert "api/package.json: left-pad" in guardrails.format_result(result)
+
+
+def test_security_schema_and_checklist_match_what_python_reads():
+    assert set(SECURITY_SCHEMA["required"]) == set(security_review())
+    assert "Secrets" in security.checklist(roles.REPO / project.SECURITY_CHECKLIST)

@@ -1,6 +1,6 @@
 """Ticket -> tested code.
 
-    Planner -> human approval -> Builder -> checks -> Reviewer
+    Planner -> human approval -> Builder -> checks -> Reviewer -> Security Reviewer
     (failed checks or review findings send the work back to the Builder)
 
 Usage, from the repository root:
@@ -25,11 +25,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import project, roles
+from . import project, roles, security
 from . import state as st
 from .guardrails import check, diff_snapshots, format_result, snapshot, violations
 from .metrics import compute_metrics, render_metrics
-from .report import render_plan, render_review, write_report
+from .report import render_plan, render_review, render_security, write_report
 
 REPO = Path(__file__).resolve().parent.parent
 RUNS = REPO / "factory" / "runs"
@@ -91,7 +91,7 @@ def do_plan(run_dir: Path, state: dict, args) -> None:
     st.log(state, f"planner v{version}", f"ambiguity={plan['ambiguity']}, {len(plan['conflicts'])} conflict(s), "
            f"{len(plan['open_questions'])} open question(s)")
     st.set_status(state, "awaiting_approval")
-    (run_dir / "plan.md").write_text(f"# Plan for {state['ticket']}\n\n" + render_plan(plan, version))
+    (run_dir / "plan.md").write_text(security.redact(f"# Plan for {state['ticket']}\n\n" + render_plan(plan, version)))
     st.save(run_dir, state)
     print(f"[planner] done (${result.cost_usd:.4f}). Plan: {rel(run_dir / 'plan.md')}")
 
@@ -141,7 +141,7 @@ def feedback(run_dir: Path, state: dict, text: str, args) -> None:
 
 
 def build_loop(run_dir: Path, state: dict, args) -> None:
-    """Builder -> checks -> Reviewer, sending the work back up to max_rounds times."""
+    """Builder -> checks -> Reviewer -> Security Reviewer, sending the work back up to max_rounds times."""
     approval = state["approval"] or {}
     # Not an assert: `python -O` removes those.
     if state["status"] != "approved" or approval.get("decision") != "approved":
@@ -159,16 +159,18 @@ def build_loop(run_dir: Path, state: dict, args) -> None:
 
     for round_no in range(1, max_builds + 1):
         print(f"[builder] round {round_no} ...", flush=True)
+        state["security"] = None
         built = roles.build(state["ticket"], state["ticket_text"], plan, note, round_no, send_back, diff, **opts)
         st.add_agent(state, built, f"builder r{round_no}")
         st.log(state, f"builder r{round_no}", "error: " + built.text[:200] if built.is_error else "finished")
 
         after = take_snapshot()
-        diff = diff_snapshots(baseline, after)
+        diff = security.redact(diff_snapshots(baseline, after))
         result = check(baseline, after)
         state["guardrails"] = result
         state["guardrails_text"] = format_result(result, plan)
         passed, output = run_checks()
+        output = security.redact(output)
         state["final_tests"] = {"passed": passed, "output": output}
         problems = violations(result)
         st.log(state, f"checks r{round_no}", f"checks {'pass' if passed else 'FAIL'}"
@@ -197,7 +199,9 @@ def build_loop(run_dir: Path, state: dict, args) -> None:
         st.save(run_dir, state)
 
         if verdict == "approve":
-            st.set_status(state, "done")
+            send_back = security_step(run_dir, state, round_no, diff, opts)
+            if send_back:
+                continue
             break
         if verdict is None:
             st.set_status(state, "failed")
@@ -210,6 +214,45 @@ def build_loop(run_dir: Path, state: dict, args) -> None:
 
     (run_dir / "changes.diff").write_text(diff)
     st.save(run_dir, state)
+
+
+def security_step(run_dir: Path, state: dict, round_no: int, diff: str, opts: dict) -> str | None:
+    """Review the security of an accepted change, unless Python finds no reason to.
+
+    Returns what the Builder must fix, or None when the run is over (done or failed).
+    """
+    plan = st.current_plan(state)
+    reason = security.review_reason(state["ticket_text"], plan, state["guardrails"]["changed_files"], diff)
+    state["security"] = {"reason": reason, "review": None}
+    if reason is None:
+        st.log(state, f"security r{round_no}", "skipped: low risk and nothing sensitive changed")
+        print("[security] skipped (low risk)")
+        st.set_status(state, "done")
+        st.save(run_dir, state)
+        return None
+
+    print(f"[security] round {round_no}: {reason} ...", flush=True)
+    result = roles.review_security(
+        state["ticket"], state["ticket_text"], plan["security"]["risks"], state["approval"]["note"], diff, reason, **opts
+    )
+    st.add_agent(state, result, f"security r{round_no}")
+    review = result.structured
+    state["security"]["review"] = review
+    problem = None
+    if result.is_error or not review:  # no answer is not an approval
+        st.set_status(state, "failed")
+        state["failure_reason"] = "Security Reviewer gave no verdict"
+        outcome = f"error: {security.redact(result.text)[:200]}"
+    elif security.is_blocked(review):
+        outcome = "changes_requested"
+        problem = "The Security Reviewer requested changes:\n" + render_security(review)
+    else:
+        st.set_status(state, "done")
+        outcome = f"approve, {len(review['findings'])} open finding(s)"
+    st.log(state, f"security r{round_no}", outcome)
+    print(f"[security] {outcome}")
+    st.save(run_dir, state)
+    return problem
 
 
 def finish(run_dir: Path, state: dict) -> int:
@@ -273,9 +316,14 @@ def gate_pause(run_dir: Path, state: dict) -> int:
 def cmd_run(args) -> int:
     ticket_path = args.ticket if args.ticket.is_absolute() else REPO / args.ticket
     ticket = ticket_path.relative_to(REPO).as_posix() if ticket_path.is_relative_to(REPO) else str(ticket_path)
+    ticket_text = ticket_path.read_text()
+    if security.ticket_risk(ticket_text) is None:
+        print(f"{ticket} needs a '## Security' section with a line like '**Risk:** Low'. See tickets/TEMPLATE.md.",
+              file=sys.stderr)
+        return 2
     run_dir = RUNS / f"{ticket_path.stem}_{datetime.now():%Y%m%d-%H%M%S}"
     run_dir.mkdir(parents=True)
-    state = st.new_state(ticket, ticket_path.read_text())
+    state = st.new_state(ticket, ticket_text)
     st.save(run_dir, state)
     do_plan(run_dir, state, args)
     if state["status"] == "failed":

@@ -35,6 +35,21 @@ PLAN_SCHEMA = {
                 "required": ["test", "why"],
             },
         },
+        "security": {
+            "type": "object",
+            "properties": {
+                "risk": {"type": "string", "enum": ["low", "medium", "high"]},
+                "risks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"risk": {"type": "string"}, "covered_by": {"type": "string"}},
+                        "required": ["risk", "covered_by"],
+                    },
+                },
+            },
+            "required": ["risk", "risks"],
+        },
         "criteria_map": {
             "type": "array",
             "items": {
@@ -56,6 +71,7 @@ PLAN_SCHEMA = {
         "files_to_change",
         "tests_to_add",
         "existing_tests_to_change",
+        "security",
         "criteria_map",
     ],
 }
@@ -92,4 +108,37 @@ REVIEW_SCHEMA = {
         "weakened_tests": _STR_LIST,
     },
     "required": ["verdict", "criteria", "findings", "unplanned_changes", "weakened_tests"],
+}
+
+SECURITY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["approve", "changes_requested"]},
+        "checklist": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "check": {"type": "string"},
+                    "result": {"type": "string", "enum": ["ok", "problem", "not_applicable"]},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["check", "result", "evidence"],
+            },
+        },
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "file": {"type": "string"},
+                    "issue": {"type": "string"},
+                    "fix": {"type": "string"},
+                },
+                "required": ["severity", "file", "issue", "fix"],
+            },
+        },
+    },
+    "required": ["verdict", "checklist", "findings"],
 }
