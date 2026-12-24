@@ -1,11 +1,11 @@
-# Notes lab: Nuxt 3 + Node/TypeScript + AWS
+# Notes lab: Nuxt 4 + Node/TypeScript + AWS
 
 See [documentation/notes-lab-guide.md](documentation/notes-lab-guide.md) for a complete walkthrough of the implemented features, commands, architecture, and learning exercises.
 
-A small project for learning this stack: **Vue 3 / Nuxt 3 / Pinia**, a **Node.js + TypeScript REST API**, and **AWS** (S3, DynamoDB, IAM concepts), with **Docker** and **GitHub Actions CI**. AWS runs locally on LocalStack, so there is no account or billing.
+A small project for learning this stack: **Vue 3 / Nuxt 4 / Pinia**, a **Node.js + TypeScript REST API**, and **AWS** (S3, DynamoDB, IAM concepts), with **Docker** and **GitHub Actions CI**. AWS runs locally on LocalStack, so there is no account or billing.
 
 ```
-Browser (Nuxt 3, Vue 3, Pinia)
+Browser (Nuxt 4, Vue 3, Pinia)
    |  1. POST /api/notes  -> API (Express 5, TypeScript, zod) -> DynamoDB (note metadata)
    |  2. PUT file to a presigned URL ------------------------------> S3 (images)
    |  3. GET /api/notes   -> API returns notes + presigned image URLs
@@ -15,7 +15,7 @@ The file never goes through the API. The API signs a short-lived URL and the bro
 
 ## Run it
 
-Needs Node 20.6+ and Docker.
+Needs Node 22.22.3+ (or 24.15+) and Docker.
 
 ```bash
 docker compose up                      # terminal 1: LocalStack + creates bucket and table
@@ -39,7 +39,7 @@ Open http://localhost:3000. `cd api && npm test` runs the API tests (no AWS need
 | `lambda/` | S3-triggered TypeScript thumbnail Lambda; deploy locally with `./lambda/deploy-local.sh` |
 | `mcp/` | MCP server that lets an AI assistant search and read notes through the API; see [mcp/README.md](mcp/README.md) |
 | `web/stores/notes.ts` | Pinia setup store, async actions, the browser to S3 upload flow |
-| `web/pages/index.vue` | Nuxt `useAsyncData` (server-side render, then hydration) |
+| `web/pages/index.vue` | Nuxt `useAsyncData` (loads in the browser, after hydration) |
 | `web/components/*` | `<script setup lang="ts">`, typed props, typed emits, `v-model`, scoped CSS |
 | `.github/workflows/ci.yml` | CI: typecheck, test, build |
 

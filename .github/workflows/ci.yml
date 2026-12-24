@@ -50,7 +50,7 @@ jobs:
       matrix:
         include:
           - { package: api, level: high }
-          - { package: web, level: critical }   # high after the Nuxt 4 upgrade (NL-15)
+          - { package: web, level: high }
           - { package: lambda, level: high }
           - { package: mcp, level: high }
     defaults: { run: { working-directory: "${{ matrix.package }}" } }

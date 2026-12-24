@@ -97,7 +97,7 @@ The local deployment script is `lambda/deploy-local.sh`.
 
 Requirements:
 
-- Node.js 20.6 or newer.
+- Node.js 22.22.3 or newer (or 24.15 or newer).
 - Docker.
 
 Start LocalStack in one terminal:
