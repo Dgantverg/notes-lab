@@ -2,6 +2,8 @@ import { z } from "zod";
 
 const COOKIE_NAME = "notes_access_token";
 const TIMEOUT_MS = 10_000;
+const UNREACHABLE = "Cannot reach the notes API. Check that it is running and that NOTES_API_URL is correct.";
+const MAYBE_SAVED = "The note may already be saved: check with search_notes before trying again.";
 
 // Unknown fields are dropped, so presigned image URLs never get past this point.
 const noteSchema = z.object({
@@ -43,15 +45,47 @@ export class NotesApi {
     return notes.data;
   }
 
+  async createNote(title: string, body: string): Promise<{ id: string; title: string }> {
+    // Only title and body: without imageContentType the API returns no presigned upload URL.
+    // If the request fails after it was sent, the API may have stored the note already.
+    const response = await this.authorized(
+      "/api/notes",
+      { method: "POST", body: JSON.stringify({ title, body }) },
+      `${UNREACHABLE} ${MAYBE_SAVED}`,
+    );
+    if (response.status === 400) {
+      const error = z.object({ details: z.array(z.string()) }).safeParse(await response.json().catch(() => undefined));
+      throw new Error(error.success ? `The notes API rejected the note: ${error.data.details.join("; ")}` : "The notes API rejected the note.");
+    }
+    if (!response.ok) {
+      const maybeSaved = response.status >= 500 ? ` ${MAYBE_SAVED}` : "";
+      throw new Error(`The notes API returned an error (HTTP ${response.status}).${maybeSaved}`);
+    }
+    // Unknown fields such as uploadUrl and imageUrl are dropped.
+    const created = z.object({ note: noteSchema }).safeParse(await response.json().catch(() => undefined));
+    if (!created.success) throw new Error(`The notes API returned an unexpected response. ${MAYBE_SAVED}`);
+    return { id: created.data.note.id, title: created.data.note.title };
+  }
+
   // The token lives for 15 minutes. After a 401, log in again and retry once.
-  private async authorized(path: string): Promise<Response> {
+  // This is also safe for a POST: the API's AuthGuard answers 401 before the handler runs,
+  // so nothing was created. Retrying after any other failure could create a duplicate.
+  private async authorized(
+    path: string,
+    init: { method?: string; body?: string } = {},
+    unreachable = UNREACHABLE,
+  ): Promise<Response> {
+    const request = (token: string) => this.send(path, {
+      ...init,
+      headers: { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}) },
+    }, unreachable);
     const token = this.token ?? (await this.login());
-    const response = await this.send(path, { headers: { Authorization: `Bearer ${token}` } });
+    const response = await request(token);
     if (response.status !== 401) return response;
     // Another call may already have replaced the expired token.
     if (this.token === token) this.token = undefined;
     const fresh = this.token ?? (await this.login());
-    return this.send(path, { headers: { Authorization: `Bearer ${fresh}` } });
+    return request(fresh);
   }
 
   // Parallel tool calls share one login.
@@ -79,7 +113,7 @@ export class NotesApi {
     return token;
   }
 
-  private async send(path: string, init: RequestInit): Promise<Response> {
+  private async send(path: string, init: RequestInit, unreachable = UNREACHABLE): Promise<Response> {
     const request = this.options.fetch ?? fetch;
     try {
       return await request(new URL(path, this.options.baseUrl), {
@@ -88,7 +122,7 @@ export class NotesApi {
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch {
-      throw new Error("Cannot reach the notes API. Check that it is running and that NOTES_API_URL is correct.");
+      throw new Error(unreachable);
     }
   }
 }
