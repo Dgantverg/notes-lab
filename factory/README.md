@@ -39,6 +39,6 @@ Without a terminal it stops after planning and prints the commands to approve, g
 The tests need `pytest`, but no API key or network:
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install pytest
+python3 -m venv .venv && .venv/bin/pip install -r factory/requirements-dev.txt
 .venv/bin/python -m pytest factory/tests
 ```
