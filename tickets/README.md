@@ -1,6 +1,6 @@
 # Tickets
 
-These tickets bring the agent pipeline (the "factory") into this repository, then use it to build features. NL-11 and NL-12 add an MCP server, so an AI assistant can work with the notes. The factory is described in [factory/README.md](../factory/README.md); it runs no agents until NL-3 and NL-4 are done.
+These tickets bring the agent pipeline (the "factory") into this repository, then use it to build features. NL-11 and NL-12 add an MCP server, so an AI assistant can work with the notes. The factory is described in [factory/README.md](../factory/README.md); it runs no agents until NL-4 is done.
 
 | Ticket | Title | Depends on | Built by |
 | --- | --- | --- | --- |
@@ -20,7 +20,7 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 | [NL-14](NL-14.md) | Protect login and registration | – | Claude session |
 | [NL-15](NL-15.md) | Upgrade the website to Nuxt 4 | – | Claude session |
 
-**Order:** NL-11, NL-2, NL-5, NL-13, then NL-3 and NL-4, then NL-6, NL-12 and the rest. NL-9 and NL-15 fit anywhere. NL-14 must be done before the API is reachable from the internet.
+**Order:** NL-11, NL-2, NL-5, NL-13, NL-3, NL-4, then NL-6, NL-12 and the rest. NL-9 and NL-15 fit anywhere. NL-14 must be done before the API is reachable from the internet.
 
 ## Security in every ticket
 

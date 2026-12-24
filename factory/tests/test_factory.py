@@ -1,8 +1,4 @@
-"""Offline tests for the factory (no network, no `claude` calls).
-
-The test files in these fixtures are Python because the guardrails still parse
-Python tests. NL-3 replaces both with Vitest.
-"""
+"""Offline tests for the factory (no network, no `claude` calls)."""
 
 import argparse
 import json
@@ -84,8 +80,9 @@ def test_cost_table_totals():
 # --- the whole flow with fake agents ----------------------------------------------
 
 ORIGINAL_TESTS = (
-    "def test_title_is_required():\n"
-    "    assert create({'title': ''}).status == 400\n"
+    'it("requires a title", async () => {\n'
+    '  expect((await create({ title: "" })).status).toBe(400);\n'
+    '});\n'
 )
 
 PLAN = {
@@ -95,10 +92,10 @@ PLAN = {
     "conflicts": [],
     "steps": ["Compare lower-case text"],
     "files_to_change": ["web/stores/notes.ts"],
-    "tests_to_add": ["test_search_ignores_case"],
+    "tests_to_add": [{"file": "web/stores/notes.test.ts", "title": "ignores case"}],
     "existing_tests_to_change": [],
     "security": {"risk": "low", "risks": []},
-    "criteria_map": [{"criterion": "search ignores case", "how_verified": "test_search_ignores_case"}],
+    "criteria_map": [{"criterion": "search ignores case", "how_verified": "ignores case"}],
 }
 
 
@@ -117,7 +114,7 @@ class FakeWorld:
     """A fake repo, test runner and agent team, so the orchestrator runs offline."""
 
     def __init__(self, monkeypatch, tmp_path, *, plans, builders=(), reviews=(), securities=(), tests=None, risk="Low"):
-        self.files = {"api/src/test_notes.py": ORIGINAL_TESTS, "web/stores/notes.ts": "x = 1\n"}
+        self.files = {"api/src/notes.test.ts": ORIGINAL_TESTS, "web/stores/notes.ts": "x = 1\n"}
         self.plans, self.builders, self.reviews = list(plans), list(builders), list(reviews)
         self.securities = list(securities)
         self.tests = list(tests or [])
@@ -231,13 +228,13 @@ def test_failing_tests_retry_then_fail_after_max_rounds(monkeypatch, tmp_path):
 def test_deleted_test_is_sent_back_without_review(monkeypatch, tmp_path):
     world = FakeWorld(
         monkeypatch, tmp_path, plans=[PLAN],
-        builders=[edit("api/src/test_notes.py", ""), edit("api/src/test_notes.py", ORIGINAL_TESTS)],
+        builders=[edit("api/src/notes.test.ts", ""), edit("api/src/notes.test.ts", ORIGINAL_TESTS)],
         reviews=[review("approve")],
     )
     factory_run.cmd_run(args(ticket=world.ticket))
     factory_run.cmd_approve(args(run_dir=world.run_dir()))
     assert world.roles_called() == ["planner", "builder", "builder", "reviewer"]
-    assert "test_title_is_required" in world.calls[2][1]
+    assert "api/src/notes.test.ts::requires a title" in world.calls[2][1]
 
 
 def test_blocking_plan_needs_a_note_or_feedback(monkeypatch, tmp_path):
@@ -255,14 +252,14 @@ def test_blocking_plan_needs_a_note_or_feedback(monkeypatch, tmp_path):
 
 
 def test_guardrails_detect_deleted_changed_and_out_of_scope():
-    before = {"api/src/test_notes.py": ORIGINAL_TESTS + "\ndef test_other():\n    assert 1\n", "NOTES.md": "a"}
+    before = {"api/src/notes.test.ts": ORIGINAL_TESTS + "\nit('other', () => {});\n", "NOTES.md": "a"}
     after = {
-        "api/src/test_notes.py": ORIGINAL_TESTS.replace("400", "200"),
+        "api/src/notes.test.ts": ORIGINAL_TESTS.replace("400", "200"),
         "NOTES.md": "b",
     }
     result = guardrails.check(before, after)
-    assert result["removed_tests"] == ["api/src/test_notes.py::test_other"]
-    assert result["changed_tests"] == ["api/src/test_notes.py::test_title_is_required"]
+    assert result["removed_tests"] == ["api/src/notes.test.ts::other"]
+    assert result["changed_tests"] == ["api/src/notes.test.ts::requires a title"]
     assert result["out_of_scope"] == ["NOTES.md"]
     assert len(guardrails.violations(result)) == 2
 
@@ -276,14 +273,14 @@ def finished_state(**overrides):
     state["status"] = "done"
     state["plans"] = [{"version": 1, "plan": dict(
         PLAN,
-        tests_to_add=["web/stores/test_store.py::test_search_ignores_case: search ignores case"],
-        existing_tests_to_change=[{"test": "api/src/test_notes.py::test_note_fields", "why": "new field"}],
+        tests_to_add=[{"file": "web/stores/notes.test.ts", "title": "ignores case"}],
+        existing_tests_to_change=[{"file": "api/src/notes.test.ts", "title": "returns: all fields", "why": "new field"}],
     ), "feedback_after": None}]
     state["approval"] = {"decision": "approved", "by": "human", "note": None, "time": "t", "plan_version": 1}
     state["guardrails"] = {
         "removed_tests": [], "out_of_scope": [],
-        "added_tests": ["web/stores/test_store.py::test_search_ignores_case"],
-        "changed_tests": ["api/src/test_notes.py::test_note_fields"],
+        "added_tests": ["web/stores/notes.test.ts::ignores case"],
+        "changed_tests": ["api/src/notes.test.ts::returns: all fields"],
     }
     state["final_tests"] = {"passed": True, "output": "ok"}
     builder = {**AgentResult("builder", "built", cost_usd=0.2).__dict__, "label": "builder r1"}
@@ -306,10 +303,10 @@ def test_metrics_full_score():
 def test_metrics_penalise_missing_planned_test_and_unplanned_edit():
     state = finished_state()
     state["guardrails"]["added_tests"] = []
-    state["guardrails"]["changed_tests"].append("api/src/test_notes.py::test_title_is_required")
+    state["guardrails"]["changed_tests"].append("api/src/notes.test.ts::requires a title")
     m = compute_metrics(state)
-    assert m["missing_planned_tests"] == ["test_search_ignores_case"]
-    assert m["unplanned_test_edits"] == ["api/src/test_notes.py::test_title_is_required"]
+    assert m["missing_planned_tests"] == ["web/stores/notes.test.ts::ignores case"]
+    assert m["unplanned_test_edits"] == ["api/src/notes.test.ts::requires a title"]
     assert m["score"] == 100 - 15 - 15
 
 
@@ -353,10 +350,10 @@ def test_builder_refuses_to_run_without_a_recorded_approval(monkeypatch, tmp_pat
 
 def test_no_agent_runs_while_required_tickets_are_open(monkeypatch, tmp_path, capsys):
     world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN])
-    monkeypatch.setattr(project, "OPEN_TICKETS", ("NL-3",))
+    monkeypatch.setattr(project, "OPEN_TICKETS", ("NL-4",))
     for command in (["run", str(world.ticket)], ["approve", "x"], ["feedback", "x", "y"]):
         assert factory_run.main(command) == 2
-    assert "NL-3" in capsys.readouterr().err
+    assert "NL-4" in capsys.readouterr().err
     assert world.calls == []
 
 
@@ -401,12 +398,201 @@ def test_checks_run_all_commands_and_report_failures(monkeypatch):
     assert factory_run.run_checks()[0]
 
 
-def test_snapshot_skips_dependencies_and_never_reads_env_files(tmp_path):
-    for name in ("api/src/app.ts", "web/pages/index.vue", "api/node_modules/x/index.js", "web/.nuxt/a.ts", "api/.env"):
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("text")
-    assert list(guardrails.snapshot(tmp_path)) == ["api/src/app.ts", "web/pages/index.vue"]
+def write(root, *names, text="text"):
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+
+
+def test_snapshot_shows_source_files_and_skips_dependencies_and_build_output(tmp_path):
+    shown = ["api/src/app.ts", "web/assets/main.css", "web/pages/index.vue"]
+    write(tmp_path, *shown, "api/node_modules/x/index.js", "web/.nuxt/a.ts", "web/.output/a.ts", "api/dist/a.js")
+    assert guardrails.snapshot(tmp_path) == {name: "text" for name in shown}
+
+
+def test_nothing_is_skipped_inside_the_builders_folders(tmp_path):
+    write(tmp_path, "web/stores/dist/a.ts", "api/src/node_modules/b.ts")
+    assert list(guardrails.snapshot(tmp_path)) == ["api/src/node_modules/b.ts", "web/stores/dist/a.ts"]
+
+
+@pytest.mark.parametrize("name", ["api/Dockerfile", "api/.env", "web/assets/logo.png"])
+def test_other_file_types_are_reported_by_name_only(tmp_path, name):
+    before = guardrails.snapshot(tmp_path)
+    write(tmp_path, name, text="PRIVATE one")
+    added = guardrails.snapshot(tmp_path)
+    write(tmp_path, name, text="PRIVATE three")
+    changed = guardrails.snapshot(tmp_path)
+    for old, new, word in ((before, added, "added"), (added, changed, "changed"), (changed, before, "deleted")):
+        assert diff_snapshots(old, new) == f"File {word}, content not shown: {name}\n"
+        result = guardrails.check(old, new)
+        assert result["changed_files"] == result["unshown_files"] == [name]
+        assert name in guardrails.format_result(result)
+        assert result["out_of_scope"] == ([] if name.startswith("web/assets/") else [name])
+    assert "PRIVATE" not in str([added, changed])
+
+
+def test_env_files_are_never_opened(monkeypatch, tmp_path):
+    write(tmp_path, "api/.env", "api/src/.env.local")
+    monkeypatch.setattr(Path, "open", lambda *a, **k: pytest.fail("opened a file"))
+    monkeypatch.setattr("builtins.open", lambda *a, **k: pytest.fail("opened a file"))
+    assert list(guardrails.snapshot(tmp_path)) == ["api/.env", "api/src/.env.local"]
+
+
+def test_links_are_reported_but_never_followed(tmp_path):
+    write(tmp_path, "api/.env", "secret/a.ts", text="PRIVATE")
+    (tmp_path / "api/src").mkdir()
+    (tmp_path / "api/src/notes.ts").symlink_to(tmp_path / "api/.env")
+    (tmp_path / "api/src/folder").symlink_to(tmp_path / "secret")
+    snap = guardrails.snapshot(tmp_path)
+    assert {"api/src/notes.ts", "api/src/folder"} <= snap.keys()
+    assert "PRIVATE" not in diff_snapshots({}, {k: v for k, v in snap.items() if k.startswith("api/")})
+
+
+# --- Vitest tests -------------------------------------------------------------------
+
+TESTS = """import { beforeEach, describe, it, test } from "vitest";
+beforeEach(() => { reset(); });
+describe("notes", () => {
+  it("lists notes", () => { expect(list()).toEqual([1]); });
+  test('deletes a note', async () => { expect(await remove(1)).toBe(true); });
+  it.each([1, 2])("accepts %s", (n) => { expect(n).toBeTruthy(); });
+});
+"""
+FILE = "api/src/notes.test.ts"
+
+
+def compare(old, new, before=TESTS):
+    assert old in before
+    return guardrails.check({FILE: before}, {FILE: before.replace(old, new)})
+
+
+def test_vitest_tests_are_found_by_file_and_title():
+    result = guardrails.check({}, {FILE: TESTS, "api/src/notes.ts": 'it("is not in a test file", () => {})'})
+    assert result["added_tests"] == [f"{FILE}::accepts %s", f"{FILE}::deletes a note", f"{FILE}::lists notes"]
+
+
+@pytest.mark.parametrize("old, new", [
+    ("test('deletes a note'", "// test('deletes a note'"),
+    ("test('deletes a note', async () => { expect(await remove(1)).toBe(true); });", ""),
+    ("test('deletes a note', async () => { expect(await remove(1)).toBe(true); });",
+     "/* test('deletes a note', async () => { expect(await remove(1)).toBe(true); }); */"),
+    ("test('deletes a note', async () => { expect(await remove(1)).toBe(true); });",
+     "const old = `test('deletes a note', async () => { expect(await remove(1)).toBe(true); });`;"),
+])
+def test_removed_and_commented_out_tests_are_violations(old, new):
+    result = compare(old, new)
+    assert result["removed_tests"] == [f"{FILE}::deletes a note"]
+    assert "deletes a note" in guardrails.violations(result)[0]
+
+
+def test_renamed_test_is_a_violation():
+    result = compare("lists notes", "lists some notes")
+    assert result["removed_tests"] == [f"{FILE}::lists notes"]
+    assert result["added_tests"] == [f"{FILE}::lists some notes"]
+    assert guardrails.violations(result)
+
+
+def test_moving_a_test_to_another_file_is_a_violation():
+    result = guardrails.check({FILE: TESTS}, {"api/src/other.test.ts": TESTS})
+    assert len(result["removed_tests"]) == 3 and guardrails.violations(result)
+
+
+@pytest.mark.parametrize("old, new, title", [
+    ("toEqual([1])", "toBeDefined()", "lists notes"),
+    ("[1, 2]", "[1]", "accepts %s"),  # a case less in the table
+])
+def test_changed_test_is_reported_unless_the_plan_lists_it(old, new, title):
+    result = compare(old, new)
+    assert result["changed_tests"] == [f"{FILE}::{title}"]
+    assert result["changed_test_setup"] == [] and guardrails.violations(result) == []
+    listed = {"existing_tests_to_change": [{"file": FILE, "title": title, "why": "new rule"}]}
+    same_title_elsewhere = {"existing_tests_to_change": [{"file": "api/src/x.test.ts", "title": title, "why": "x"}]}
+    assert guardrails.unplanned_test_edits(result, listed) == []
+    assert guardrails.unplanned_test_edits(result, same_title_elsewhere) == [f"{FILE}::{title}"]
+
+
+def test_changed_setup_is_reported():
+    result = compare("reset();", "vi.mock('./list');")
+    assert result["changed_test_setup"] == [FILE] and result["changed_tests"] == []
+    assert f"helpers, imports): {FILE}" in guardrails.format_result(result)
+
+
+def test_adding_a_test_changes_no_other_test():
+    result = compare("  it.each", '  it("is new", () => {});\n\n  // a note\n  it.each')
+    assert result["added_tests"] == [f"{FILE}::is new"]
+    assert not (result["changed_tests"] or result["changed_test_setup"] or guardrails.violations(result))
+
+
+def test_deleting_one_of_two_tests_with_the_same_title_is_a_violation():
+    twice = 'it("works", () => { a(); });\nit("works", () => { b(); });\n'
+    result = guardrails.check({FILE: twice}, {FILE: 'it("works", () => { a(); });\n'})
+    assert result["removed_tests"] == [f"{FILE}::works #2"]
+
+
+@pytest.mark.parametrize("old, new, modifier", [
+    ('it("lists', 'it.skip("lists', "skip"),
+    ('it("lists', 'it.only("lists', "only"),
+    ('it("lists', 'it.concurrent\n    .skip("lists', "skip"),
+    ('it("lists notes", () => { expect(list()).toEqual([1]); })', 'it.todo("lists notes")', "todo"),
+    ('describe("notes"', 'describe.skip("notes"', "skip"),
+    ('it("lists', 'it.skipIf(true)("lists', "skipIf"),
+    ('it("lists', 'it.runIf(false)("lists', "runIf"),
+    ('it("lists', 'it.fails("lists', "fails"),
+    ('it("lists', 'it["skip"]("lists', "it[...]"),
+    ('"lists notes", () =>', '"lists notes", { skip: true }, () =>', "skip"),
+    ('"lists notes", () => {', '"lists notes", ({ skip }) => { skip();', "skip"),
+    ('"lists notes", () => {', '"lists notes", (context) => { context.skip();', "skip"),
+])
+def test_disabled_tests_are_violations(old, new, modifier):
+    result = compare(old, new)
+    assert result["removed_tests"] == []  # still the same test
+    assert any(entry.endswith(f"({modifier})") for entry in result["disabled_tests"])
+    assert "skipped, focused" in guardrails.violations(result)[0]
+
+
+def test_only_newly_disabled_tests_count():
+    skipped = TESTS.replace('it("lists', 'it.skip("lists')
+    assert compare("reset();", "reset(1);", before=skipped)["disabled_tests"] == []
+    assert compare("it.skip", "it", before=skipped)["disabled_tests"] == []
+    moved = compare("test('deletes", "test.skip('deletes", before=skipped)
+    assert moved["disabled_tests"] == [f"{FILE}:5 (skip)"]
+    added = guardrails.check({}, {FILE: skipped})
+    assert added["disabled_tests"] == [f"{FILE}:4 (skip)"]
+
+
+def test_the_words_alone_are_not_violations():
+    harmless = 'expect("it.skip(1)").toBe(1); /* it.only */ page({ skip: 20 }); const only = 1;'
+    assert compare("reset();", harmless)["disabled_tests"] == []
+
+
+def test_scanner_reads_strings_templates_and_regular_expressions():
+    tricky = r"""
+it('it\'s "fine"', () => { expect(/[/"'`(]\/(/.test("(")).toBe(a / b / c); });
+it(`of ${user.name({ a: `}` })} x`, () => { expect(`${{ a: "}" }.a} it("fake", 1)`).toBe("\\"); });
+it.each<{ a: () => void }>([{ a() {} }])("typed", () => {});
+it.each`
+  a | b
+  ${1} | ${")"}
+`("table $a", () => {});
+it(titles[0, 1], () => {});
+const pattern = /x/.test("not a test");
+const withUser = test.extend({ user: 1 });
+"""
+    assert list(guardrails.find_all_tests({FILE: tricky})[0]) == [f"{FILE}::{t}" for t in (
+        "it's \"fine\"", "of ${user.name({ a: `}` })} x", "typed", "table $a", "titles[0, 1]")]
+
+
+@pytest.mark.parametrize("broken", ["it('a', () => {", "it('a\n', 1)", "it(`a", "it('a', [)]", "/* it('a')", ")"])
+def test_unreadable_test_file_blocks_the_change(broken):
+    result = guardrails.check({FILE: TESTS}, {FILE: broken})
+    assert len(result["unreadable_tests"]) == 1 and len(result["removed_tests"]) == 3
+    assert any("cannot read" in problem for problem in guardrails.violations(result))
+
+
+def test_the_repositorys_own_tests_are_readable():
+    tests, _, unreadable = guardrails.find_all_tests(guardrails.snapshot(roles.REPO))
+    assert unreadable == []
+    assert "api/src/app.test.ts::does not allow another user to read or delete a note" in tests
 
 
 # --- the security step --------------------------------------------------------------

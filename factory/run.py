@@ -256,11 +256,7 @@ def security_step(run_dir: Path, state: dict, round_no: int, diff: str, opts: di
 
 
 def finish(run_dir: Path, state: dict) -> int:
-    files = "(no changes)"
-    if (run_dir / "changes.diff").exists():
-        files = "\n".join(
-            line[6:] for line in (run_dir / "changes.diff").read_text().splitlines() if line.startswith("+++ b/")
-        ) or files
+    files = "\n".join((state["guardrails"] or {}).get("changed_files", [])) or "(no changes)"
     report = write_report(run_dir, state, files)
     metrics = compute_metrics(state)
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))

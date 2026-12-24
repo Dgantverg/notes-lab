@@ -7,21 +7,9 @@ judgement, and the report labels it as such.
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 
-# Matches a test name but not a test file name: "test_cli" in "test_cli.py" is skipped.
-_TEST_NAME = re.compile(r"\b(test_\w+)\b(?!\.py)")
-
-
-def test_name(text: str) -> str | None:
-    """The first test function name in a plan entry like 'tests/x.py::test_y: does z'."""
-    match = _TEST_NAME.search(text)
-    return match.group(1) if match else None
-
-
-def _short(qualified: str) -> str:
-    return qualified.rsplit("::", 1)[-1]
+from .guardrails import test_id, unplanned_test_edits
 
 
 def compute_metrics(state: dict) -> dict:
@@ -34,12 +22,11 @@ def compute_metrics(state: dict) -> dict:
     tests = state.get("final_tests") or {}
     tests_passed = bool(tests.get("passed"))
 
-    planned = {n for n in (test_name(t) for t in plan.get("tests_to_add", [])) if n}
-    added = {_short(t) for t in guard.get("added_tests", [])}
+    planned = {test_id(t) for t in plan.get("tests_to_add", [])}
+    added = set(guard.get("added_tests", []))
     missing_planned = sorted(planned - added)
 
-    allowed_changes = {n for n in (test_name(t["test"]) for t in plan.get("existing_tests_to_change", [])) if n}
-    unplanned_edits = sorted(t for t in guard.get("changed_tests", []) if _short(t) not in allowed_changes)
+    unplanned_edits = unplanned_test_edits(guard, plan) if guard else []
 
     build_rounds = sum(1 for a in agents if a["role"] == "builder")
     violation_rounds = sum(
