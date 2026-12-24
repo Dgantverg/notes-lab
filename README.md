@@ -37,6 +37,7 @@ Open http://localhost:3000. `cd api && npm test` runs the API tests (no AWS need
 | `api/Dockerfile` | Multi-stage build, production-only dependencies, non-root user |
 | `localstack/init.sh` | Bucket, CORS and table setup (infrastructure as a script) |
 | `lambda/` | S3-triggered TypeScript thumbnail Lambda; deploy locally with `./lambda/deploy-local.sh` |
+| `mcp/` | MCP server that lets an AI assistant search and read notes through the API; see [mcp/README.md](mcp/README.md) |
 | `web/stores/notes.ts` | Pinia setup store, async actions, the browser to S3 upload flow |
 | `web/pages/index.vue` | Nuxt `useAsyncData` (server-side render, then hydration) |
 | `web/components/*` | `<script setup lang="ts">`, typed props, typed emits, `v-model`, scoped CSS |
