@@ -11,8 +11,10 @@ The guardrails find tests by parsing Python. notes-lab tests are Vitest `it(...)
 - Removed, renamed and changed Vitest tests are detected
 - Newly added `.skip`, `.only` and `.todo` are reported as violations
 - Snapshots include `.ts`, `.vue` and `.css`, and skip `node_modules`, `.nuxt`, `.output` and `dist`
+- A change to any other file type, such as a Dockerfile, is reported by name without its content
 - Planned tests are matched by file and title, in the metrics too
 - Each rule has an offline test
+- `NL-3` is removed from `OPEN_TICKETS` in `factory/project.py`
 
 ## Security
 

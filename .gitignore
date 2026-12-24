@@ -24,3 +24,9 @@ npm-debug.log*
 .idea/
 .vscode/
 *.swp
+
+# Factory (agent pipeline): run reports and Python files
+factory/runs/
+.venv/
+__pycache__/
+.pytest_cache/

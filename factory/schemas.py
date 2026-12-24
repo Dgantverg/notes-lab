@@ -1,0 +1,95 @@
+"""JSON schemas for the structured handoffs between agents.
+
+The CLI validates the Planner's and Reviewer's final answers against these
+(`claude -p --json-schema`), so the orchestrator gets data, not prose.
+"""
+
+_STR_LIST = {"type": "array", "items": {"type": "string"}}
+
+PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "ambiguity": {"type": "string", "enum": ["none", "minor", "blocking"]},
+        "open_questions": _STR_LIST,
+        "conflicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "with": {"type": "string"},
+                    "why": {"type": "string"},
+                    "proposal": {"type": "string"},
+                },
+                "required": ["with", "why", "proposal"],
+            },
+        },
+        "steps": _STR_LIST,
+        "files_to_change": _STR_LIST,
+        "tests_to_add": _STR_LIST,
+        "existing_tests_to_change": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"test": {"type": "string"}, "why": {"type": "string"}},
+                "required": ["test", "why"],
+            },
+        },
+        "criteria_map": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "criterion": {"type": "string"},
+                    "how_verified": {"type": "string"},
+                },
+                "required": ["criterion", "how_verified"],
+            },
+        },
+    },
+    "required": [
+        "summary",
+        "ambiguity",
+        "open_questions",
+        "conflicts",
+        "steps",
+        "files_to_change",
+        "tests_to_add",
+        "existing_tests_to_change",
+        "criteria_map",
+    ],
+}
+
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["approve", "changes_requested"]},
+        "criteria": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "criterion": {"type": "string"},
+                    "met": {"type": "boolean"},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["criterion", "met", "evidence"],
+            },
+        },
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "file": {"type": "string"},
+                    "issue": {"type": "string"},
+                },
+                "required": ["severity", "file", "issue"],
+            },
+        },
+        "unplanned_changes": _STR_LIST,
+        "weakened_tests": _STR_LIST,
+    },
+    "required": ["verdict", "criteria", "findings", "unplanned_changes", "weakened_tests"],
+}

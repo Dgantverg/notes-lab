@@ -41,6 +41,7 @@ Open http://localhost:3000. `cd api && npm test` runs the API tests (no AWS need
 | `web/stores/notes.ts` | Pinia setup store, async actions, the browser to S3 upload flow |
 | `web/pages/index.vue` | Nuxt `useAsyncData` (loads in the browser, after hydration) |
 | `web/components/*` | `<script setup lang="ts">`, typed props, typed emits, `v-model`, scoped CSS |
+| `factory/` | Development tool: AI agents that build tickets, with a human approving every plan; see [factory/README.md](factory/README.md) |
 | `.github/workflows/ci.yml` | CI: typecheck, test, build |
 
 ## Exercises, easiest first
