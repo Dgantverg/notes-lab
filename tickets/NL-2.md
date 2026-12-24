@@ -6,8 +6,6 @@
 
 Copy `pipeline/` and `tests/test_pipeline.py` from the agent workshop project into `factory/`. Put everything project-specific in one file, `factory/project.py`: allowed paths, skipped folders, file types and check commands. Leave out the converter, the workshop tickets and old runs.
 
-Before publishing, confirm the workshop code may be republished here: the starter repository belongs to Concept Reply.
-
 ## Acceptance criteria
 
 - `python3 -m factory --help` lists run, approve, feedback, reject and metrics

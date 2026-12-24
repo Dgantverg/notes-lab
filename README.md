@@ -2,7 +2,7 @@
 
 See [documentation/notes-lab-guide.md](documentation/notes-lab-guide.md) for a complete walkthrough of the implemented features, commands, architecture, and learning exercises.
 
-A small project for learning the stack from the ALL IN GROUP posting: **Vue 3 / Nuxt 3 / Pinia**, a **Node.js + TypeScript REST API**, and **AWS** (S3, DynamoDB, IAM concepts), with **Docker** and **GitHub Actions CI**. AWS runs locally on LocalStack, so there is no account or billing.
+A small project for learning this stack: **Vue 3 / Nuxt 3 / Pinia**, a **Node.js + TypeScript REST API**, and **AWS** (S3, DynamoDB, IAM concepts), with **Docker** and **GitHub Actions CI**. AWS runs locally on LocalStack, so there is no account or billing.
 
 ```
 Browser (Nuxt 3, Vue 3, Pinia)
