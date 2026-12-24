@@ -14,8 +14,10 @@ async function submitNote(payload: { title: string; body: string; image?: File }
   await store.create(payload);
 }
 
-// Runs on the server for the first render, then the state is hydrated in the browser.
-if (import.meta.client) await useAsyncData("notes", () => store.load());
+// Only the browser has the login cookie, so the notes load there, after the
+// server-rendered page has been hydrated. After a login, await keeps the page
+// hidden until this user's notes have replaced those of an earlier user.
+await useAsyncData("notes", () => store.load(), { server: false });
 </script>
 
 <template>
