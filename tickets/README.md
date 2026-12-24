@@ -1,6 +1,6 @@
 # Tickets
 
-These tickets bring the agent pipeline (the "factory") into this repository, then use it to build features. NL-11 and NL-12 add an MCP server, so an AI assistant can work with the notes. The factory is described in [factory/README.md](../factory/README.md); it runs no agents until NL-4 is done.
+These tickets bring the agent pipeline (the "factory") into this repository, then use it to build features. NL-11 and NL-12 add an MCP server, so an AI assistant can work with the notes. The factory is described in [factory/README.md](../factory/README.md).
 
 | Ticket | Title | Depends on | Built by |
 | --- | --- | --- | --- |

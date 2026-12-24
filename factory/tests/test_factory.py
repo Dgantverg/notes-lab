@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from factory import agents, guardrails, project, roles, security
+from factory import agents, guardrails, project, roles, sandbox, security
 from factory import run as factory_run
 from factory import state as st
 from factory.agents import AgentResult, parse_cli_output
@@ -370,7 +370,8 @@ def test_builder_permissions_come_from_project():
     writable = [t for t in tools if t.startswith(("Edit", "Write"))]
     assert not [t for t in writable if any(x in t for x in ("package.json", ".github", "factory", "tickets", ".env"))]
     assert [t for t in tools if t.startswith("Bash")] == [f"Bash({c})" for c in project.CHECKS]
-    assert "Read(./**/.env)" in roles.HIDDEN
+    assert {"Read(./**/.env)", "Read(./**/.env.*)"} <= set(roles.HIDDEN)
+    assert all("(./" in t for t in tools if not t.startswith("Bash"))  # nothing outside the repository
 
 
 def test_every_agent_gets_a_complete_prompt_and_the_hidden_files(monkeypatch):
@@ -383,19 +384,130 @@ def test_every_agent_gets_a_complete_prompt_and_the_hidden_files(monkeypatch):
     assert [role for role, _ in seen] == ["planner", "builder", "reviewer", "security"]
     for role, options in seen:
         assert project.NAME in options["system_prompt"]
-        assert not [p for p in ("{project}", "{scope}", "{checks}", "{checklist}") if p in options["system_prompt"]]
+        assert not [p for p in ("{project}", "{stack}", "{scope}", "{checks}", "{checklist}") if p in options["system_prompt"]]
+        assert all(f"`{app}/`" in options["system_prompt"] for app in ("api", "web", "mcp"))
         assert options["disallowed_tools"] == roles.HIDDEN
+        assert options["settings"]["sandbox"]["enabled"]
         assert (options["allowed_tools"] == roles.READ_ONLY) == (role != "builder")
 
 
 def test_checks_run_all_commands_and_report_failures(monkeypatch):
     ok, bad = f"{sys.executable} -c 'print(1)'", f"{sys.executable} -c 'raise SystemExit(\"broken\")'"
+    monkeypatch.setattr(sandbox, "wrap", lambda command, repo, temp: command)  # also runs on Linux, in CI
     monkeypatch.setattr(project, "CHECKS", (bad, ok))
     passed, output = factory_run.run_checks()
     assert not passed
     assert f"FAIL  {bad}" in output and f"pass  {ok}" in output and "\nbroken" in output
     monkeypatch.setattr(project, "CHECKS", (ok,))
     assert factory_run.run_checks()[0]
+
+
+def test_checks_cover_all_three_apps():
+    assert project.CHECKS == (
+        "npm --prefix api run typecheck", "npm --prefix api test",
+        "npm --prefix web run typecheck", "npm --prefix web test",
+        "npm --prefix mcp run typecheck", "npm --prefix mcp test",
+    )
+
+
+def test_a_check_that_hangs_fails(monkeypatch):
+    monkeypatch.setattr(sandbox, "wrap", lambda command, repo, temp: command)
+    assert factory_run.run_check(f"{sys.executable} -c 'import time; time.sleep(9)'", timeout_s=0.2) == (
+        False, "stopped after 0.2 seconds")
+
+
+def agent_command(monkeypatch, call):
+    """The `claude` command line and environment of one agent call."""
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen.update(cmd=cmd, **kwargs)
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"result": "ok"}', stderr="")
+
+    monkeypatch.setattr(agents.subprocess, "run", fake_run)
+    call()
+    return seen
+
+
+@pytest.mark.parametrize("role, call, tools", [
+    ("planner", lambda: roles.plan("NL-99", "text", []), "Read,Grep,Glob"),
+    ("builder", lambda: roles.build("NL-99", "text", PLAN, None, 1), "Read,Grep,Glob,Edit,Write,Bash"),
+    ("reviewer", lambda: roles.review("NL-99", "text", PLAN, None, "", ""), "Read,Grep,Glob"),
+    ("security", lambda: roles.review_security("NL-99", "text", [], None, "", ""), "Read,Grep,Glob"),
+])
+def test_agents_start_without_anything_personal(monkeypatch, role, call, tools):
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "private")
+    seen = agent_command(monkeypatch, call)
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--setting-sources") + 1] == ""
+    assert "--strict-mcp-config" in cmd and "--mcp-config" not in cmd
+    assert "--disable-slash-commands" in cmd
+    assert cmd[cmd.index("--tools") + 1] == tools
+    assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+    assert json.loads(cmd[cmd.index("--settings") + 1]) == sandbox.claude_settings(roles.REPO)
+    assert "AWS_SECRET_ACCESS_KEY" not in seen["env"] and "PATH" in seen["env"]
+
+
+def test_agent_that_hangs_is_an_error(monkeypatch):
+    def hang(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(agents.subprocess, "run", hang)
+    assert roles.plan("NL-99", "text", []).is_error
+
+
+# --- the sandbox for code the Builder wrote -----------------------------------------
+
+
+def test_builder_shell_is_sandboxed_without_a_way_out(tmp_path):
+    write(tmp_path, "api/package.json", "api/src/app.ts", "web/app.vue", "web/nuxt.config.ts", "web/node_modules/x/a.js",
+          "factory/run.py", ".git/config")
+    box = sandbox.claude_settings(tmp_path)["sandbox"]
+    assert box["enabled"] and box["failIfUnavailable"]
+    assert box["allowUnsandboxedCommands"] is False and "excludedCommands" not in box
+    assert box["network"]["allowedDomains"] == [] and box["network"]["strictAllowlist"]
+    files, root = box["filesystem"], tmp_path.resolve()
+    assert {f"{root}/**/.env", f"{root}/**/.env.*", str(sandbox.HOMES)} <= set(files["denyRead"])
+    assert set(files["denyWrite"]) == {str(root / name) for name in (
+        ".git", "factory", "api/package.json", "web/nuxt.config.ts", "web/node_modules")}
+
+
+def test_checks_never_run_without_a_sandbox(monkeypatch, tmp_path, capsys):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN])
+    monkeypatch.setattr(sandbox, "available", lambda: False)
+    with pytest.raises(RuntimeError):
+        factory_run.run_check("true")
+    assert factory_run.main(["run", str(world.ticket)]) == 2
+    assert "macOS" in capsys.readouterr().err and world.calls == []
+
+
+def test_checks_get_a_small_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "private")
+    assert set(sandbox.check_env(tmp_path)) == {"PATH", "HOME", "TMPDIR", "LANG", "CI"}
+
+
+@pytest.mark.skipif(not sandbox.available(), reason="needs the macOS sandbox")
+@pytest.mark.parametrize("script, allowed", [
+    ("cat api/src/app.ts", True),
+    ("cat api/.env", False),
+    ("cat api/.env.local", False),
+    ("test -e api/.env", False),  # looks absent, so Vite does not stop
+    ("cat ../outside.txt", False),
+    ('ls "$REAL_HOME"', False),
+    ("echo x > api/src/app.ts", False),
+    ("echo x > factory/run.py", False),
+    ("echo x > web/.nuxt/a", True),
+    ('echo x > "$TMPDIR/a"', True),
+    ("security list-keychains", False),
+    ("curl -s -m 3 http://1.1.1.1", False),
+])
+def test_what_a_check_can_reach(tmp_path, script, allowed):
+    repo, temp = tmp_path / "repo", tmp_path / "temp"
+    write(repo, "api/src/app.ts", "api/.env", "api/.env.local", "factory/run.py", "web/.nuxt/a", "../outside.txt")
+    temp.mkdir()
+    done = subprocess.run(sandbox.wrap(["/bin/sh", "-c", script], repo, temp), cwd=repo, capture_output=True,
+                          env={**sandbox.check_env(temp), "REAL_HOME": str(Path.home())})
+    assert (done.returncode == 0) == allowed, done.stderr
 
 
 def write(root, *names, text="text"):

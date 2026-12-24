@@ -8,6 +8,7 @@ output gives us the agent's final answer plus cost, token usage and turns.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -81,6 +82,7 @@ def run_agent(
     system_prompt: str,
     allowed_tools: list[str],
     cwd: Path,
+    settings: dict,
     disallowed_tools: list[str] | None = None,
     json_schema: dict | None = None,
     max_budget_usd: float = 2.0,
@@ -88,6 +90,51 @@ def run_agent(
     timeout_s: int = 900,
 ) -> AgentResult:
     """Run one headless agent and return its result."""
+    cmd = build_command(
+        prompt, system_prompt, allowed_tools, disallowed_tools or [], settings, json_schema, max_budget_usd, model
+    )
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd, cwd=cwd, env=agent_env(), capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL
+        )
+    except subprocess.TimeoutExpired:
+        return AgentResult(role, f"stopped after {timeout_s} seconds", is_error=True, duration_s=timeout_s)
+    duration = time.monotonic() - started
+
+    result = parse_cli_output(role, proc.stdout, duration)
+    if proc.returncode != 0 and not result.text:
+        result.is_error = True
+        result.text = proc.stderr.strip() or f"claude exited with code {proc.returncode}"
+    return result
+
+
+# What an agent gets from your shell. Other variables may hold secrets.
+_ENV = (
+    "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "CLAUDE_CONFIG_DIR",
+    "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+)
+
+
+def agent_env() -> dict[str, str]:
+    return {
+        **{name: os.environ[name] for name in _ENV if name in os.environ},
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",  # personal notes do not belong in a run
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",  # keeps the login out of shell commands
+        "npm_config_update_notifier": "false",
+    }
+
+
+def build_command(
+    prompt: str,
+    system_prompt: str,
+    allowed_tools: list[str],
+    disallowed_tools: list[str],
+    settings: dict,
+    json_schema: dict | None,
+    max_budget_usd: float,
+    model: str | None,
+) -> list[str]:
     cmd = [
         "claude",
         "-p",
@@ -96,6 +143,17 @@ def run_agent(
         "json",
         "--append-system-prompt",
         system_prompt,
+        # Nothing personal: no settings, permissions, hooks, plugins, skills or MCP servers.
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--settings",
+        json.dumps(settings),
+        # The tools that exist for this role. The next option says how they may be used.
+        "--tools",
+        ",".join(dict.fromkeys(rule.partition("(")[0] for rule in allowed_tools)),
         "--allowedTools",
         *allowed_tools,
         # Anything not in allowed_tools is denied rather than prompting:
@@ -111,15 +169,4 @@ def run_agent(
         cmd += ["--json-schema", json.dumps(json_schema)]
     if model:
         cmd += ["--model", model]
-
-    started = time.monotonic()
-    proc = subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL
-    )
-    duration = time.monotonic() - started
-
-    result = parse_cli_output(role, proc.stdout, duration)
-    if proc.returncode != 0 and not result.text:
-        result.is_error = True
-        result.text = proc.stderr.strip() or f"claude exited with code {proc.returncode}"
-    return result
+    return cmd

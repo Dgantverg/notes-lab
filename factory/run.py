@@ -22,10 +22,11 @@ import json
 import shlex
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from . import project, roles, security
+from . import project, roles, sandbox, security
 from . import state as st
 from .guardrails import check, diff_snapshots, format_result, snapshot, violations
 from .metrics import compute_metrics, render_metrics
@@ -44,15 +45,27 @@ def rel(path: Path) -> Path:
 # --- helpers the tests replace -------------------------------------------------
 
 
+def run_check(command: str, timeout_s: int = 300) -> tuple[bool, str]:
+    """Run one check in the sandbox: it runs code the Builder wrote."""
+    with tempfile.TemporaryDirectory() as temp:
+        try:
+            proc = subprocess.run(
+                sandbox.wrap(shlex.split(command), REPO, Path(temp)), cwd=REPO, env=sandbox.check_env(Path(temp)),
+                capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            return False, f"stopped after {timeout_s} seconds"
+    return proc.returncode == 0, proc.stdout + proc.stderr
+
+
 def run_checks() -> tuple[bool, str]:
     """Run every check ourselves. Returns (all passed, one line per check plus the output of failures)."""
     results, failures = [], []
     for command in project.CHECKS:
-        proc = subprocess.run(shlex.split(command), cwd=REPO, capture_output=True, text=True)
-        passed = proc.returncode == 0
+        passed, text = run_check(command)
         results.append(f"{'pass' if passed else 'FAIL'}  {command}")
         if not passed:
-            tail = (proc.stdout + proc.stderr).strip().splitlines()[-25:]
+            tail = text.strip().splitlines()[-25:]
             failures.append(f"\n$ {command}\n" + "\n".join(tail))
     return not failures, "\n".join(results + failures)
 
@@ -405,6 +418,9 @@ def main(argv: list[str] | None = None) -> int:
     if project.OPEN_TICKETS and args.func in (cmd_run, cmd_approve, cmd_feedback):
         print(f"The factory cannot run agents yet. Open tickets: {', '.join(project.OPEN_TICKETS)} "
               "(see factory/project.py).", file=sys.stderr)
+        return 2
+    if not sandbox.available() and args.func in (cmd_run, cmd_approve, cmd_feedback):
+        print("The factory only runs on macOS: it needs its sandbox to contain the Builder's code.", file=sys.stderr)
         return 2
     return args.func(args)
 
