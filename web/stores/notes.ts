@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { computed } from "vue";
 
 export interface NoteDto {
   id: string;
@@ -16,12 +17,22 @@ interface CreateResponse {
 
 type NoteInput = { title: string; body: string; image?: File };
 
+// Same rule as the assistant's search_notes tool in mcp/src/search.ts (NL-11):
+// title or body, ignoring case and surrounding spaces. An empty query matches
+// every note. The two must stay the same.
+export function filterNotes(notes: NoteDto[], query: string): NoteDto[] {
+  const needle = query.trim().toLowerCase();
+  return notes.filter((n) => [n.title, n.body].some((t) => t.toLowerCase().includes(needle)));
+}
+
 export const useNotesStore = defineStore("notes", () => {
   const { public: { apiBase } } = useRuntimeConfig();
 
   const notes = ref<NoteDto[]>([]);
   const busy = ref(false);
   const error = ref<string | null>(null);
+  const query = ref("");
+  const filteredNotes = computed(() => filterNotes(notes.value, query.value));
 
   // Runs a mutation with shared loading/error handling.
   async function run(action: () => Promise<void>) {
@@ -100,5 +111,5 @@ export const useNotesStore = defineStore("notes", () => {
     });
   }
 
-  return { notes, busy, error, load, create, update, remove };
+  return { notes, busy, error, query, filteredNotes, load, create, update, remove };
 });

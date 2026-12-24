@@ -4,6 +4,8 @@ import type { NoteDto } from "~/stores/notes";
 const store = useNotesStore();
 const editingNote = ref<NoteDto>();
 definePageMeta({ middleware: "auth" });
+// Start every visit with an empty search, so it never carries over to another user.
+store.query = "";
 
 async function submitNote(payload: { title: string; body: string; image?: File }) {
   if (editingNote.value) {
@@ -29,9 +31,12 @@ await useAsyncData("notes", () => store.load(), { server: false });
   />
   <p v-if="store.error" class="error" role="alert">{{ store.error }}</p>
 
+  <input v-model="store.query" type="search" placeholder="Search notes" aria-label="Search notes" class="search">
+
   <p v-if="store.notes.length === 0" class="empty">No notes yet. Write your first one above.</p>
+  <p v-else-if="store.filteredNotes.length === 0" class="empty">No notes match your search.</p>
   <NoteCard
-    v-for="note in store.notes"
+    v-for="note in store.filteredNotes"
     :key="note.id"
     :note="note"
     @remove="store.remove"
@@ -42,4 +47,8 @@ await useAsyncData("notes", () => store.load(), { server: false });
 <style scoped>
 .error { color: var(--danger); }
 .empty { color: var(--muted); padding-top: 1.5rem; }
+.search {
+  width: 100%; margin: 1.5rem 0 0.75rem; padding: 0.5rem 0.65rem;
+  border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink);
+}
 </style>
