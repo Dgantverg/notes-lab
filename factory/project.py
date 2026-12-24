@@ -8,9 +8,9 @@ from __future__ import annotations
 NAME = "notes-lab, a small notes app (Vue/Nuxt website, TypeScript API, MCP server)"
 
 # Tickets that must be done before the factory may run agents here. Until then
-# it cannot see Vitest tests being removed (NL-3), and its prompts and agent
-# setup are not adapted (NL-4). Each ticket removes its own entry.
-OPEN_TICKETS = ("NL-3", "NL-4")
+# its prompts and agent setup are not adapted (NL-4). Each ticket removes its
+# own entry.
+OPEN_TICKETS = ("NL-4",)
 
 # The only paths the Builder may change. Folders end with a slash.
 IN_SCOPE = (
@@ -42,16 +42,18 @@ RISKY_CODE = (
     r"|Authorization|http://|ignore previous|@ts-(?:ignore|nocheck)"
 )
 
-# Snapshots notice changes in these file types, except in these folders.
-# .env files have no listed type on purpose: a diff must never contain secrets.
+# Snapshots show changes in these file types, and report any other file by name
+# only. The folders are skipped, except inside the Builder's own folders.
+# .env files are never opened: a diff must never contain secrets.
 SNAPSHOT_SUFFIXES = {
-    ".cjs", ".cfg", ".css", ".html", ".ini", ".js", ".json", ".md", ".mjs",
-    ".py", ".sh", ".toml", ".ts", ".txt", ".vue", ".yaml", ".yml",
+    ".cjs", ".cfg", ".css", ".cts", ".html", ".ini", ".js", ".json", ".jsx", ".md", ".mjs", ".mts",
+    ".py", ".sh", ".toml", ".ts", ".tsx", ".txt", ".vue", ".yaml", ".yml",
 }
 SKIP_DIRS = {
     ".git", ".idea", ".venv", "venv", "__pycache__", ".pytest_cache",
     "node_modules", ".nuxt", ".output", ".data", ".package", "dist", "coverage", "runs",
 }
+SKIP_FILES = {".DS_Store"}
 
 # Run by Python after every build round. They are also the only shell commands
 # the Builder may use.

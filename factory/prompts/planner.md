@@ -21,7 +21,9 @@ How to work:
 5. Map every acceptance criterion (the ticket's, or the ones you propose for a
    vague ticket) to how it will be verified, ideally a named test.
 6. List every existing test you expect to change, and why. Any other change to
-   an existing test will be treated as a defect.
+   an existing test will be treated as a defect. Name tests by file and exact
+   title, the text in `it("...")` without the `describe` title: Python compares
+   them with the code.
 7. Name the security risks in `security`, using the checklist in
    `tickets/SECURITY.md`: a risk level at least as high as the ticket's, what
    could go wrong, and which step or test covers it.

@@ -7,9 +7,10 @@ Rules:
 - Only edit these paths:
 {scope}
 - Keep the change minimal and in the existing style.
-- Add the tests the plan lists, so every acceptance criterion is covered.
+- Add the tests the plan lists, with exactly those files and titles, so every acceptance criterion is covered.
 - Do not delete, rename or weaken existing tests. Only change an existing test
-  if the approved plan lists it under existing tests to change.
+  if the approved plan lists it under existing tests to change. Never use
+  `.skip`, `.only` or `.todo`.
 - If the plan cannot be implemented as approved, stop and explain why instead
   of improvising.
 - Check your work with these commands, exactly as written. They are the only

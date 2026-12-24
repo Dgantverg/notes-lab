@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .agents import AgentResult
+from .guardrails import test_id
 from .metrics import compute_metrics, render_metrics
 from .security import redact
 from .state import agent_results, current_plan
@@ -19,7 +20,7 @@ def render_plan(plan: dict, version: int) -> str:
         f"- **{c['with']}**: {c['why']}\n  - Proposal: {c['proposal']}" for c in plan["conflicts"]
     ) or "- none"
     changed_tests = "\n".join(
-        f"- `{t['test']}`: {t['why']}" for t in plan["existing_tests_to_change"]
+        f"- `{test_id(t)}`: {t['why']}" for t in plan["existing_tests_to_change"]
     ) or "- none"
     risks = "\n".join(f"- {r['risk']}\n  - Covered by: {r['covered_by']}" for r in plan["security"]["risks"]) or "- none"
     criteria = "\n".join(
@@ -47,7 +48,7 @@ def render_plan(plan: dict, version: int) -> str:
 {_bullets(plan['files_to_change'])}
 
 ### Tests to add
-{_bullets(plan['tests_to_add'])}
+{_bullets([f'`{test_id(t)}`' for t in plan['tests_to_add']])}
 
 ### Existing tests to change
 {changed_tests}

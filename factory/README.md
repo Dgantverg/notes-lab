@@ -22,6 +22,19 @@ python3 -m factory run tickets/NL-6.md
 
 Without a terminal it stops after planning and prints the commands to approve, give feedback or reject. Each run writes its plan, report, diff and quality score to `factory/runs/`, which git ignores.
 
+## Test and file guardrails
+
+After each build Python compares the repository with how it was before. These send the change back without asking a Reviewer:
+
+- an existing Vitest test was removed or renamed (tests are identified by file and title)
+- a test was newly skipped, focused or left to do (`.skip`, `.only`, `.todo` and similar)
+- a file outside the allowed paths changed
+- a test file cannot be read by the guardrails
+
+The Reviewer and the report also get: changed existing tests, whether the plan listed them, and changes to setup, mocks and helpers in test files. File types that are not listed in `project.py`, such as a Dockerfile, are reported by name without their content, and `.env` files are never opened.
+
+A test defined through another name, such as `const myTest = test.extend(...)`, is not recognised as a test. A change to it is reported as changed setup.
+
 ## Security step
 
 - A ticket without a Security section is refused, and every plan names its risks before you approve it.
@@ -39,7 +52,7 @@ The scan finds common secret formats, not every secret, and an AI reviewer can m
 | `run.py` | The flow and the command line |
 | `roles.py`, `prompts/` | The four agents and their permissions |
 | `agents.py` | Calls `claude -p` and reads its result |
-| `guardrails.py` | Finds changed tests and files outside the allowed paths |
+| `guardrails.py`, `vitest.py` | Find removed, changed and skipped tests, and files outside the allowed paths |
 | `security.py` | Secret scan, and the rules for when a security review runs and blocks |
 | `schemas.py`, `state.py` | The plan and review format, and the saved state of a run |
 | `metrics.py`, `report.py` | Quality score and report |

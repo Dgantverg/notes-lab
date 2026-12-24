@@ -26,13 +26,20 @@ PLAN_SCHEMA = {
         },
         "steps": _STR_LIST,
         "files_to_change": _STR_LIST,
-        "tests_to_add": _STR_LIST,
+        "tests_to_add": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"file": {"type": "string"}, "title": {"type": "string"}},
+                "required": ["file", "title"],
+            },
+        },
         "existing_tests_to_change": {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"test": {"type": "string"}, "why": {"type": "string"}},
-                "required": ["test", "why"],
+                "properties": {"file": {"type": "string"}, "title": {"type": "string"}, "why": {"type": "string"}},
+                "required": ["file", "title", "why"],
             },
         },
         "security": {
