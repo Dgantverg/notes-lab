@@ -41,3 +41,21 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # Known vulnerabilities in the packages that ship; reads only the lockfile.
+  security:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: api, level: high }
+          - { package: web, level: critical }   # high after the Nuxt 4 upgrade (NL-15)
+          - { package: lambda, level: high }
+          - { package: mcp, level: high }
+    defaults: { run: { working-directory: "${{ matrix.package }}" } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm audit --omit=dev --audit-level=${{ matrix.level }}

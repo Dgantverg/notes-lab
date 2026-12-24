@@ -13,3 +13,9 @@ The README describes an earlier version of the project.
 - The number of API tests is correct or no longer stated
 - Exercises that are already implemented are marked or removed
 - The API is described as NestJS
+
+## Security
+
+**Risk:** Low
+
+- The README must not suggest that the project is ready for the internet while NL-14 is open

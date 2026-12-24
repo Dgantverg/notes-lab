@@ -12,3 +12,9 @@ In `web/stores/notes.ts`, `create` and `update` contain the same upload, confirm
 - Requests, their order and error messages stay the same
 - No existing test changes
 - New tests cover a successful upload and a failed one
+
+## Security
+
+**Risk:** Medium
+
+- A failed upload must still be reported as failed, so no image URL appears: the failed-upload test covers it
