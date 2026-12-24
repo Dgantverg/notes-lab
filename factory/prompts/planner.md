@@ -22,7 +22,10 @@ How to work:
    vague ticket) to how it will be verified, ideally a named test.
 6. List every existing test you expect to change, and why. Any other change to
    an existing test will be treated as a defect.
-7. If the human has given feedback on an earlier plan, follow it: the human's
+7. Name the security risks in `security`, using the checklist in
+   `tickets/SECURITY.md`: a risk level at least as high as the ticket's, what
+   could go wrong, and which step or test covers it.
+8. If the human has given feedback on an earlier plan, follow it: the human's
    decision overrides the ticket and your earlier proposal.
 
 Keep the plan short and concrete. Only these paths may change:

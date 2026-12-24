@@ -11,9 +11,11 @@ from __future__ import annotations
 import ast
 import difflib
 import os
+import re
 from pathlib import Path
 
 from .project import IN_SCOPE, SKIP_DIRS, SNAPSHOT_SUFFIXES
+from .security import find_secrets, new_dependencies
 
 
 def snapshot(repo: Path) -> dict[str, str]:
@@ -32,6 +34,14 @@ def snapshot(repo: Path) -> dict[str, str]:
     return dict(sorted(files.items()))
 
 
+def _lines(text: str) -> list[str]:
+    """Lines for the diff, each with a line break, so two lines never run together."""
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    return lines
+
+
 def diff_snapshots(before: dict[str, str], after: dict[str, str]) -> str:
     """Unified diff between two snapshots ('' if nothing changed)."""
     chunks = []
@@ -40,8 +50,8 @@ def diff_snapshots(before: dict[str, str], after: dict[str, str]) -> str:
         if old != new:
             chunks.extend(
                 difflib.unified_diff(
-                    old.splitlines(keepends=True),
-                    new.splitlines(keepends=True),
+                    _lines(old),
+                    _lines(new),
                     fromfile=f"a/{name}" if name in before else "/dev/null",
                     tofile=f"b/{name}" if name in after else "/dev/null",
                 )
@@ -76,6 +86,9 @@ def check(before: dict[str, str], after: dict[str, str]) -> dict:
     old_tests, new_tests = test_functions(before), test_functions(after)
     changed_files = [n for n in sorted(before.keys() | after.keys()) if before.get(n) != after.get(n)]
     return {
+        "changed_files": changed_files,
+        "secrets": find_secrets(diff_snapshots(before, after)),
+        "new_dependencies": new_dependencies(before, after),
         "removed_tests": sorted(old_tests.keys() - new_tests.keys()),
         "changed_tests": sorted(t for t in old_tests.keys() & new_tests.keys() if old_tests[t] != new_tests[t]),
         "added_tests": sorted(new_tests.keys() - old_tests.keys()),
@@ -90,6 +103,8 @@ def violations(result: dict) -> list[str]:
         problems.append("Existing tests were deleted or renamed: " + ", ".join(result["removed_tests"]))
     if result["out_of_scope"]:
         problems.append("Files outside the allowed paths were changed: " + ", ".join(result["out_of_scope"]))
+    if result["secrets"]:
+        problems.append("Likely secrets were added, remove them: " + ", ".join(result["secrets"]))
     return problems
 
 
@@ -114,6 +129,8 @@ def format_result(result: dict, plan: dict | None = None) -> str:
         f"- Deleted or renamed existing tests: {items('removed_tests')}\n"
         f"- Changed existing tests: {items('changed_tests')}\n"
         f"- New tests: {items('added_tests')}\n"
-        f"- Files changed outside the allowed paths: {items('out_of_scope')}"
+        f"- Files changed outside the allowed paths: {items('out_of_scope')}\n"
+        f"- Likely secrets added: {items('secrets')}\n"
+        f"- New dependencies: {items('new_dependencies')}"
         + unplanned
     )

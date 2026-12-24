@@ -1,13 +1,13 @@
-"""The three agent roles. Each is one prompt plus one `run_agent` call."""
+"""The four agent roles. Each is one prompt plus one `run_agent` call."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from . import agents, project
+from . import agents, project, security
 from .agents import AgentResult
-from .schemas import PLAN_SCHEMA, REVIEW_SCHEMA
+from .schemas import PLAN_SCHEMA, REVIEW_SCHEMA, SECURITY_SCHEMA
 
 REPO = Path(__file__).resolve().parent.parent
 PROMPTS = Path(__file__).resolve().parent / "prompts"
@@ -27,6 +27,7 @@ def _prompt(name: str) -> str:
         "project": project.NAME,
         "scope": "\n".join(f"  - `{path}`" for path in project.IN_SCOPE),
         "checks": "\n".join(f"  - `{command}`" for command in project.CHECKS),
+        "checklist": security.checklist(REPO / project.SECURITY_CHECKLIST),
     }.items():
         text = text.replace("{" + key + "}", value)
     return text
@@ -104,3 +105,25 @@ def review(
         f"## Diff\n```diff\n{diff or '(no changes)'}\n```\n"
     )
     return _run("reviewer", prompt, READ_ONLY, REVIEW_SCHEMA, opts, cwd=cwd)
+
+
+def review_security(
+    ticket: str,
+    ticket_text: str,
+    risks: list[dict],
+    approval_note: str | None,
+    diff: str,
+    reason: str,
+    cwd: Path = REPO,
+    **opts,
+) -> AgentResult:
+    """Check the change for security problems. Gets no summaries from the Builder or the Reviewer."""
+    prompt = (
+        f"Check the security of this change for {ticket}.\n\n"
+        f"## Ticket\n{ticket_text}\n\n"
+        f"## Human's approval note\n{approval_note or '(none)'}\n\n"
+        f"## Risks named in the approved plan (check these, but do not stop there)\n{json.dumps(risks, indent=2)}\n\n"
+        f"## Why this review runs\n{reason}\n\n"
+        f"## Diff\n```diff\n{diff or '(no changes)'}\n```\n"
+    )
+    return _run("security", prompt, READ_ONLY, SECURITY_SCHEMA, opts, cwd=cwd)
