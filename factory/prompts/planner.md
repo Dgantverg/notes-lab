@@ -26,7 +26,10 @@ How to work:
 6. List every existing test you expect to change, and why. Any other change to
    an existing test will be treated as a defect. Name tests by file and exact
    title, the text in `it("...")` without the `describe` title: Python compares
-   them with the code.
+   them with the code. Never plan to delete, rename or move an existing test:
+   Python rejects every build that does, even if the plan was approved. Only
+   the code inside a test may change. If its title no longer fits, keep it and
+   say so in the open questions, so the human can rename it after the run.
 7. Name the security risks in `security`, using the checklist in
    `tickets/SECURITY.md`: a risk level at least as high as the ticket's, what
    could go wrong, and which step or test covers it.
