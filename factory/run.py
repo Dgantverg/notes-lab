@@ -22,10 +22,11 @@ import json
 import shlex
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from . import project, roles, security
+from . import project, roles, sandbox, security, workspace
 from . import state as st
 from .guardrails import check, diff_snapshots, format_result, snapshot, violations
 from .metrics import compute_metrics, render_metrics
@@ -44,21 +45,29 @@ def rel(path: Path) -> Path:
 # --- helpers the tests replace -------------------------------------------------
 
 
-def run_checks() -> tuple[bool, str]:
-    """Run every check ourselves. Returns (all passed, one line per check plus the output of failures)."""
+def run_check(command: str, folder: Path, timeout_s: int = 300) -> tuple[bool, str]:
+    """Run one check in the sandbox: it runs code the Builder wrote."""
+    with tempfile.TemporaryDirectory() as temp:
+        try:
+            proc = subprocess.run(
+                sandbox.wrap(shlex.split(command), folder, Path(temp)), cwd=folder, env=sandbox.check_env(Path(temp)),
+                capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            return False, f"stopped after {timeout_s} seconds"
+    return proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def run_checks(folder: Path) -> tuple[bool, str]:
+    """Run every check in `folder` ourselves. Returns (all passed, one line per check plus the output of failures)."""
     results, failures = [], []
     for command in project.CHECKS:
-        proc = subprocess.run(shlex.split(command), cwd=REPO, capture_output=True, text=True)
-        passed = proc.returncode == 0
+        passed, text = run_check(command, folder)
         results.append(f"{'pass' if passed else 'FAIL'}  {command}")
         if not passed:
-            tail = (proc.stdout + proc.stderr).strip().splitlines()[-25:]
+            tail = text.strip().splitlines()[-25:]
             failures.append(f"\n$ {command}\n" + "\n".join(tail))
     return not failures, "\n".join(results + failures)
-
-
-def take_snapshot() -> dict[str, str]:
-    return snapshot(REPO)
 
 
 def is_interactive() -> bool:
@@ -141,38 +150,65 @@ def feedback(run_dir: Path, state: dict, text: str, args) -> None:
 
 
 def build_loop(run_dir: Path, state: dict, args) -> None:
-    """Builder -> checks -> Reviewer -> Security Reviewer, sending the work back up to max_rounds times."""
+    """Build in a copy of the repository, and copy the changes back only if they are accepted."""
     approval = state["approval"] or {}
     # Not an assert: `python -O` removes those.
     if state["status"] != "approved" or approval.get("decision") != "approved":
         raise PermissionError("the Builder never runs without human approval")
     st.set_status(state, "building")
+    print("[factory] copying the repository ...", flush=True)
+    with workspace.copies(REPO) as (work, clean):
+        baseline = snapshot(clean)
+        build_rounds(run_dir, state, args, work, clean, baseline)
+        if state["status"] == "done":
+            conflicts = workspace.apply(clean, REPO, state["guardrails"]["changed_files"], baseline)
+            if conflicts:
+                st.set_status(state, "failed")
+                state["failure_reason"] = (
+                    f"accepted, but you changed the same files meanwhile: {', '.join(conflicts)}. "
+                    "Nothing was copied; the change is in changes.diff"
+                )
+    st.save(run_dir, state)
+
+
+def build_rounds(run_dir: Path, state: dict, args, work: Path, clean: Path, baseline: dict[str, str]) -> None:
+    """Builder -> checks -> Reviewer -> Security Reviewer, sending the work back up to max_rounds times."""
     plan = st.current_plan(state)
     note = state["approval"]["note"]
     opts = _agent_opts(args)
 
-    baseline = take_snapshot()
     send_back: str | None = None
     diff = ""
-    after = baseline
+    copied: set[str] = set()  # files that may differ between `clean` and the original
     max_builds = 1 + args.max_rounds
 
     for round_no in range(1, max_builds + 1):
         print(f"[builder] round {round_no} ...", flush=True)
         state["security"] = None
-        built = roles.build(state["ticket"], state["ticket_text"], plan, note, round_no, send_back, diff, **opts)
+        built = roles.build(state["ticket"], state["ticket_text"], plan, note, round_no, send_back, diff,
+                            cwd=work, **opts)
         st.add_agent(state, built, f"builder r{round_no}")
         st.log(state, f"builder r{round_no}", "error: " + built.text[:200] if built.is_error else "finished")
 
-        after = take_snapshot()
+        after = snapshot(work)
         diff = security.redact(diff_snapshots(baseline, after))
         result = check(baseline, after)
         state["guardrails"] = result
         state["guardrails_text"] = format_result(result, plan)
-        passed, output = run_checks()
+        problems = violations(result)
+        in_scope = {name for name in result["changed_files"] if name not in result["out_of_scope"]}
+        linked = set(workspace.links(work, in_scope))
+        if linked:
+            problems.append("Links are not allowed: " + ", ".join(sorted(linked)))
+        # Files changed in an earlier round and restored in this one are copied too.
+        copied |= in_scope
+        workspace.transfer(work, clean, sorted(copied - linked))
+        if not problems and snapshot(clean) != after:
+            problems.append("Files changed after the Builder had finished, by a process its code left running")
+
+        passed, output = run_checks(clean)
         output = security.redact(output)
         state["final_tests"] = {"passed": passed, "output": output}
-        problems = violations(result)
         st.log(state, f"checks r{round_no}", f"checks {'pass' if passed else 'FAIL'}"
                + (f"; {'; '.join(problems)}" if problems else ""))
         print(f"[checks] {'pass' if passed else 'FAIL'}" + (f", {len(problems)} violation(s)" if problems else ""))
@@ -190,7 +226,7 @@ def build_loop(run_dir: Path, state: dict, args) -> None:
         print(f"[reviewer] round {round_no} ...", flush=True)
         reviewed = roles.review(
             state["ticket"], state["ticket_text"], plan, note, diff, state["guardrails_text"]
-            + f"\n- Typechecks and tests: pass\n```\n{output}\n```", **opts
+            + f"\n- Typechecks and tests: pass\n```\n{output}\n```", cwd=clean, **opts
         )
         st.add_agent(state, reviewed, f"reviewer r{round_no}")
         verdict = (reviewed.structured or {}).get("verdict")
@@ -199,7 +235,7 @@ def build_loop(run_dir: Path, state: dict, args) -> None:
         st.save(run_dir, state)
 
         if verdict == "approve":
-            send_back = security_step(run_dir, state, round_no, diff, opts)
+            send_back = security_step(run_dir, state, round_no, diff, clean, opts)
             if send_back:
                 continue
             break
@@ -216,7 +252,7 @@ def build_loop(run_dir: Path, state: dict, args) -> None:
     st.save(run_dir, state)
 
 
-def security_step(run_dir: Path, state: dict, round_no: int, diff: str, opts: dict) -> str | None:
+def security_step(run_dir: Path, state: dict, round_no: int, diff: str, clean: Path, opts: dict) -> str | None:
     """Review the security of an accepted change, unless Python finds no reason to.
 
     Returns what the Builder must fix, or None when the run is over (done or failed).
@@ -233,7 +269,8 @@ def security_step(run_dir: Path, state: dict, round_no: int, diff: str, opts: di
 
     print(f"[security] round {round_no}: {reason} ...", flush=True)
     result = roles.review_security(
-        state["ticket"], state["ticket_text"], plan["security"]["risks"], state["approval"]["note"], diff, reason, **opts
+        state["ticket"], state["ticket_text"], plan["security"]["risks"], state["approval"]["note"], diff, reason,
+        cwd=clean, **opts
     )
     st.add_agent(state, result, f"security r{round_no}")
     review = result.structured
@@ -405,6 +442,9 @@ def main(argv: list[str] | None = None) -> int:
     if project.OPEN_TICKETS and args.func in (cmd_run, cmd_approve, cmd_feedback):
         print(f"The factory cannot run agents yet. Open tickets: {', '.join(project.OPEN_TICKETS)} "
               "(see factory/project.py).", file=sys.stderr)
+        return 2
+    if not sandbox.available() and args.func in (cmd_run, cmd_approve, cmd_feedback):
+        print("The factory only runs on macOS: it needs its sandbox to contain the Builder's code.", file=sys.stderr)
         return 2
     return args.func(args)
 

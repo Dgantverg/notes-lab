@@ -10,17 +10,31 @@ Planner -> you approve -> Builder -> Python checks -> Reviewer -> Security Revie
 
 Only the Builder can change files. Each agent is a headless Claude Code call (`claude -p`) with only the tools its role needs. Python, not an agent, decides whether the checks pass. The factory never commits, pushes or merges.
 
-> **Not ready for real tickets yet.** `run`, `approve` and `feedback` refuse to start until the tickets in `OPEN_TICKETS` (`project.py`) are done.
-
 ## Use
 
-Needs Python 3.10+ and a signed-in `claude` command. Run from the repository root:
+Needs macOS (for its sandbox), Python 3.10+, a signed-in `claude` command, and `npm ci` done in `api/`, `web/` and `mcp/`. Run from the repository root:
 
 ```bash
 python3 -m factory run tickets/NL-6.md
 ```
 
 Without a terminal it stops after planning and prints the commands to approve, give feedback or reject. Each run writes its plan, report, diff and quality score to `factory/runs/`, which git ignores.
+
+## What agents can do
+
+- **Read:** this repository, except `.env` files and earlier run reports.
+- **Change:** only the Builder, only in a copy, and only the paths in `IN_SCOPE` (`project.py`). Not `package.json`, `.github/`, `factory/` or `tickets/`.
+- **Run:** only the Builder, and only the commands in `CHECKS`.
+- **Nothing personal:** your Claude settings, permissions, hooks, plugins, skills, memory and MCP servers are not loaded, and agents get only a few variables from your shell.
+
+Running a test runs code the Builder wrote, so that code is contained twice:
+
+1. **Copies.** The Builder works in a throwaway copy of the repository without `.env` files. After each round only files from the allowed paths go into a second, clean copy, where the checks and reviewers work. If the change is accepted, those files are copied into your working folder. After a failed run your files are unchanged, and the attempt is in `changes.diff`. If you edited one of the same files meanwhile, nothing is copied.
+2. **A sandbox.** The checks run in one both when the Builder runs them (Claude Code's sandbox) and when Python does (the one built into macOS). The code cannot read your home folder or reach the internet. Without a sandbox nothing runs.
+
+A process started by a test can keep running after the run. It stays in the sandbox and can only write to the deleted copy.
+
+What the sandbox still allows: servers on your own computer can be reached, because the API tests need that. Do not run the factory next to a local service that holds real data.
 
 ## Test and file guardrails
 
@@ -30,6 +44,7 @@ After each build Python compares the repository with how it was before. These se
 - a test was newly skipped, focused or left to do (`.skip`, `.only`, `.todo` and similar)
 - a file outside the allowed paths changed
 - a test file cannot be read by the guardrails
+- a link was added, or files changed after the Builder had finished
 
 The Reviewer and the report also get: changed existing tests, whether the plan listed them, and changes to setup, mocks and helpers in test files. File types that are not listed in `project.py`, such as a Dockerfile, are reported by name without their content, and `.env` files are never opened.
 
@@ -48,11 +63,12 @@ The scan finds common secret formats, not every secret, and an AI reviewer can m
 
 | File | What it does |
 |---|---|
-| `project.py` | Everything specific to notes-lab: allowed paths, hidden files, file types, check commands |
+| `project.py` | Everything specific to notes-lab: the code and its conventions, allowed paths, hidden files, file types, check commands |
 | `run.py` | The flow and the command line |
 | `roles.py`, `prompts/` | The four agents and their permissions |
 | `agents.py` | Calls `claude -p` and reads its result |
 | `guardrails.py`, `vitest.py` | Find removed, changed and skipped tests, and files outside the allowed paths |
+| `workspace.py`, `sandbox.py` | Contain the code the Builder wrote |
 | `security.py` | Secret scan, and the rules for when a security review runs and blocks |
 | `schemas.py`, `state.py` | The plan and review format, and the saved state of a run |
 | `metrics.py`, `report.py` | Quality score and report |

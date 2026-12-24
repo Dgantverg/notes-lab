@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import agents, project, security
+from . import agents, project, sandbox, security
 from .agents import AgentResult
 from .schemas import PLAN_SCHEMA, REVIEW_SCHEMA, SECURITY_SCHEMA
 
 REPO = Path(__file__).resolve().parent.parent
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 
-READ_ONLY = ["Read", "Grep", "Glob"]
+# Only this repository: without a path, `Read` would allow every file on the computer.
+READ_ONLY = ["Read(./**)", "Grep(./**)", "Glob(./**)"]
 HIDDEN = [f"Read(./{pattern})" for pattern in project.HIDDEN]
 BUILDER_TOOLS = (
     READ_ONLY
@@ -25,6 +26,7 @@ def _prompt(name: str) -> str:
     text = (PROMPTS / f"{name}.md").read_text()
     for key, value in {
         "project": project.NAME,
+        "stack": project.STACK,
         "scope": "\n".join(f"  - `{path}`" for path in project.IN_SCOPE),
         "checks": "\n".join(f"  - `{command}`" for command in project.CHECKS),
         "checklist": security.checklist(REPO / project.SECURITY_CHECKLIST),
@@ -41,6 +43,7 @@ def _run(role: str, prompt: str, tools: list[str], schema: dict | None, opts: di
         system_prompt=_prompt(role),
         allowed_tools=tools,
         disallowed_tools=HIDDEN,
+        settings=sandbox.claude_settings(cwd),
         cwd=cwd,
         json_schema=schema,
         **opts,
@@ -70,6 +73,8 @@ def build(
     round_no: int,
     feedback: str | None = None,
     diff: str = "",
+    *,
+    cwd: Path,
     **opts,
 ) -> AgentResult:
     prompt = (
@@ -83,7 +88,7 @@ def build(
             f"\n## Round {round_no}: fix these problems from the previous round\n{feedback}\n"
             f"\n## Your changes so far\n```diff\n{diff or '(none)'}\n```\n"
         )
-    return _run("builder", prompt, BUILDER_TOOLS, None, opts)
+    return _run("builder", prompt, BUILDER_TOOLS, None, opts, cwd=cwd)
 
 
 def review(
@@ -93,7 +98,8 @@ def review(
     approval_note: str | None,
     diff: str,
     checks: str,
-    cwd: Path = REPO,
+    *,
+    cwd: Path,
     **opts,
 ) -> AgentResult:
     prompt = (
@@ -114,7 +120,8 @@ def review_security(
     approval_note: str | None,
     diff: str,
     reason: str,
-    cwd: Path = REPO,
+    *,
+    cwd: Path,
     **opts,
 ) -> AgentResult:
     """Check the change for security problems. Gets no summaries from the Builder or the Reviewer."""
