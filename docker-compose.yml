@@ -2,7 +2,7 @@ services:
   localstack:
     image: localstack/localstack:3.8.1   # pinned; newer tags may require a LocalStack account/auth token
     ports:
-      - "4566:4566"
+      - "127.0.0.1:4566:4566"   # only this computer: LocalStack has no login
     environment:
       SERVICES: s3,dynamodb
     volumes:
@@ -14,11 +14,11 @@ services:
     profiles: ["full"]
     build: ./api
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
+    env_file: ./api/.env     # provides JWT_SECRET; the values below override the rest
     environment:
       AWS_ENDPOINT_URL: http://localstack:4566     # how the container reaches LocalStack
       PUBLIC_S3_ENDPOINT: http://localhost:4566    # how your browser reaches it (used in presigned URLs)
       CORS_ORIGIN: http://localhost:3000
-      JWT_SECRET: local-docker-secret-change-me
     depends_on:
       - localstack

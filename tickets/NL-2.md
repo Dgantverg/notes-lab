@@ -15,3 +15,10 @@ Before publishing, confirm the workshop code may be republished here: the starte
 - No `converter/` paths remain, except in the eval, which NL-10 replaces
 - The factory uses only the Python standard library at runtime
 - The Builder still cannot run without a recorded human approval
+
+## Security
+
+**Risk:** High
+
+- The imported code runs agents that edit files: the approval step must keep working, and a test covers it
+- The repository is public: no old runs, local paths or keys are copied

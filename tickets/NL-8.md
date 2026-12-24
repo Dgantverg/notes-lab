@@ -15,3 +15,10 @@ This changes stored data, so expect questions from the Planner. Two to settle at
 - A failed upload leaves the old image visible
 - Existing notes keep working without a migration
 - API tests cover the confirmed and the failed replacement
+
+## Security
+
+**Risk:** High
+
+- Another user must not be able to confirm or replace an image: an API test covers it
+- Deleting the wrong S3 key loses data: tests check which key is deleted

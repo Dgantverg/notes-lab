@@ -10,4 +10,10 @@ The factory's offline tests should protect it the same way the app tests protect
 
 - A `factory` job in `.github/workflows/ci.yml` runs the factory tests
 - The job needs no API key and makes no agent calls
-- The existing `api` and `web` jobs are unchanged
+- The existing jobs are unchanged
+
+## Security
+
+**Risk:** Medium
+
+- The job gets no secrets and only read access to the repository

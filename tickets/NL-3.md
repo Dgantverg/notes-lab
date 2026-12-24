@@ -13,3 +13,9 @@ The guardrails find tests by parsing Python. notes-lab tests are Vitest `it(...)
 - Snapshots include `.ts`, `.vue` and `.css`, and skip `node_modules`, `.nuxt`, `.output` and `dist`
 - Planned tests are matched by file and title, in the metrics too
 - Each rule has an offline test
+
+## Security
+
+**Risk:** Medium
+
+- A missed test change would let the Builder hide a broken check: each rule has a test
