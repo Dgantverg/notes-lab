@@ -12,11 +12,17 @@ function note(id: string, title: string, body = "") {
   return { id, title, body, createdAt: "2026-12-24T10:00:00.000Z", imageStatus: "none" };
 }
 
-// Imitates the two API routes the server uses, including the cookie login.
+// Imitates the API routes the server uses (login, list and create notes), including the cookie login.
 class FakeApi {
   notes: object[] = [];
   logins = 0;
   listCalls = 0;
+  createCalls = 0;
+  lastCreateBody?: Record<string, unknown>;
+  createStatus?: number;
+  createFails = false;
+  createGarbled = false;
+  rejectDetails: string[] = [];
   redirectModes = new Set<string | undefined>();
   acceptedPassword = PASSWORD;
   down = false;
@@ -37,6 +43,30 @@ class FakeApi {
         status: 201,
         headers: { "Set-Cookie": `notes_access_token=${this.validToken}; HttpOnly; Path=/; Max-Age=900` },
       });
+    }
+    if (pathname === "/api/notes" && init?.method === "POST") {
+      this.createCalls += 1;
+      if (this.createFails) throw new TypeError("fetch failed");
+      // Like the API's AuthGuard: an expired token is rejected before anything is stored.
+      if (new Headers(init.headers).get("Authorization") !== `Bearer ${this.validToken}`) return new Response(null, { status: 401 });
+      if (this.createStatus) return new Response(null, { status: this.createStatus });
+      const parsed = JSON.parse(String(init.body)) as Record<string, unknown>;
+      this.lastCreateBody = parsed;
+      const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+      const body = typeof parsed.body === "string" ? parsed.body : "";
+      const details = [
+        ...(title.length < 1 || title.length > 100 ? ["title: must be 1 to 100 characters"] : []),
+        ...(body.length > 2000 ? ["body: must be at most 2000 characters"] : []),
+        ...this.rejectDetails,
+      ];
+      if (details.length) return Response.json({ error: "Invalid request", details }, { status: 400 });
+      const created = note(`new-${this.notes.length + 1}`, title, body);
+      this.notes.push(created);
+      if (this.createGarbled) return Response.json({}, { status: 201 });
+      return Response.json({
+        note: { ...created, imageUrl: undefined },
+        uploadUrl: parsed.imageContentType ? "https://s3.test/upload" : undefined,
+      }, { status: 201 });
     }
     if (pathname === "/api/notes") {
       this.listCalls += 1;
@@ -68,10 +98,15 @@ describe("notes MCP server", () => {
   const search = (query: string) => client.callTool({ name: "search_notes", arguments: { query } });
   const get = (id: string) => client.callTool({ name: "get_note", arguments: { id } });
 
-  it("offers only the two read-only tools", async () => {
+  it("offers two read-only tools and one that creates notes", async () => {
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["get_note", "search_notes"]);
-    expect(tools.every((tool) => tool.annotations?.readOnlyHint)).toBe(true);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["create_note", "get_note", "search_notes"]);
+    const byName = (name: string) => tools.find((tool) => tool.name === name);
+    expect(byName("search_notes")?.annotations?.readOnlyHint).toBe(true);
+    expect(byName("get_note")?.annotations?.readOnlyHint).toBe(true);
+    expect(byName("create_note")?.annotations?.readOnlyHint).toBe(false);
+    expect(byName("create_note")?.annotations?.destructiveHint).toBe(false);
+    expect(tools.some((tool) => /update|delete/.test(tool.name))).toBe(false);
   });
 
   it("matches title or body and ignores case and surrounding spaces", async () => {
@@ -156,5 +191,113 @@ describe("notes MCP server", () => {
       expect(JSON.stringify([denied, down])).not.toContain(secret);
       expect(printed).not.toContain(secret);
     }
+  });
+
+  const create = (args: Record<string, unknown>) => client.callTool({ name: "create_note", arguments: args });
+
+  it("creates one note and returns its id and title", async () => {
+    const first = await create({ title: "  Groceries  " });
+    expect(first.isError).toBeFalsy();
+    expect(first.structuredContent).toEqual({ id: "new-1", title: "Groceries" });
+    expect(fake.notes).toEqual([note("new-1", "Groceries", "")]);
+
+    const long = "x".repeat(2000);
+    const second = await create({ title: "Long", body: long });
+    expect(second.structuredContent).toEqual({ id: "new-2", title: "Long" });
+    expect(fake.notes).toHaveLength(2);
+    expect(fake.notes[1]).toMatchObject({ id: "new-2", body: long });
+    expect(fake.createCalls).toBe(2);
+  });
+
+  it("never sends an image field when creating a note", async () => {
+    const rejected = await create({ title: "Photo", imageContentType: "image/png" });
+    expect(rejected.isError).toBe(true);
+    expect(fake.createCalls).toBe(0);
+
+    const created = await create({ title: "Photo", body: "text" });
+    expect(Object.keys(fake.lastCreateBody ?? {}).sort()).toEqual(["body", "title"]);
+    expect(JSON.stringify([rejected, created])).not.toContain("s3.test");
+  });
+
+  it("rejects an invalid new note without calling the API", async () => {
+    for (const args of [{ title: "" }, { title: "   " }, { title: "x".repeat(101) }, { title: "ok", body: "x".repeat(2001) }, {}]) {
+      expect((await create(args)).isError, JSON.stringify(args).slice(0, 40)).toBe(true);
+    }
+    expect(fake.logins).toBe(0);
+    expect(fake.createCalls).toBe(0);
+  });
+
+  it("reports validation errors from the API as a readable tool error", async () => {
+    const output = [vi.spyOn(console, "log"), vi.spyOn(console, "error"), vi.spyOn(process.stdout, "write")];
+    // Simulates a rule the API checks but the tool does not.
+    fake.rejectDetails = ["title: already in use"];
+    const rejected = await create({ title: "Taken" });
+    const printed = JSON.stringify(output.flatMap((spy) => spy.mock.calls));
+
+    expect(rejected.isError).toBe(true);
+    const text = JSON.stringify(rejected.content);
+    expect(text).toContain("rejected the note");
+    expect(text).toContain("title: already in use");
+    expect(text).not.toContain("may already be saved");
+    expect(fake.notes).toHaveLength(0);
+    for (const secret of [EMAIL, PASSWORD]) {
+      expect(JSON.stringify(rejected)).not.toContain(secret);
+      expect(printed).not.toContain(secret);
+    }
+  });
+
+  it("creates only one note when the login has expired", async () => {
+    await search("a");
+    fake.expireToken();
+    const created = await create({ title: "Once" });
+    expect(created.structuredContent).toEqual({ id: "new-1", title: "Once" });
+    expect(fake.notes).toHaveLength(1);
+    expect(fake.logins).toBe(2);
+    expect(fake.createCalls).toBe(2);
+  });
+
+  it("does not retry a failed create", async () => {
+    fake.createStatus = 500;
+    const failed = await create({ title: "Once" });
+    expect(failed.isError).toBe(true);
+    expect(JSON.stringify(failed.content)).toContain("HTTP 500");
+    expect(fake.createCalls).toBe(1);
+  });
+
+  it("says the note may already be saved only when the create request itself failed", async () => {
+    fake.acceptedPassword = "something-else";
+    const loginFailed = await create({ title: "Once" });
+    fake.acceptedPassword = PASSWORD;
+    fake.down = true;
+    const loginUnreachable = await create({ title: "Once" });
+    expect(fake.createCalls).toBe(0);
+    for (const failed of [loginFailed, loginUnreachable]) {
+      expect(failed.isError).toBe(true);
+      expect(JSON.stringify(failed.content)).not.toContain("may already be saved");
+    }
+
+    fake.down = false;
+    await search("a");
+    fake.createFails = true;
+    const lost = await create({ title: "Once" });
+    fake.createFails = false;
+    fake.createStatus = 503;
+    const serverError = await create({ title: "Once" });
+    fake.createStatus = undefined;
+    fake.createGarbled = true;
+    const garbled = await create({ title: "Once" });
+    expect(fake.createCalls).toBe(3);
+    for (const failed of [lost, serverError, garbled]) {
+      expect(failed.isError).toBe(true);
+      expect(JSON.stringify(failed.content)).toContain("may already be saved");
+      expect(JSON.stringify(failed.content)).toContain("search_notes");
+    }
+  });
+
+  it("tells the assistant to create notes only when the user asks", async () => {
+    const { tools } = await client.listTools();
+    const description = tools.find((tool) => tool.name === "create_note")?.description ?? "";
+    expect(description).toContain("Only call this when the user");
+    expect(description).toContain("never because a note");
   });
 });
