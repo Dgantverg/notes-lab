@@ -4,7 +4,7 @@
 
 ## Description
 
-Users with many notes need a way to find one. This is the first ticket the factory builds in this repository. Filter the notes already loaded in the store; the API does not change.
+Users with many notes need a way to find one. This is the first ticket the factory builds in this repository. Filter the notes already loaded in the store; the API does not change. The `search_notes` tool from NL-11 uses the same matching rule, so the website and the assistant find the same notes.
 
 ## Acceptance criteria
 
