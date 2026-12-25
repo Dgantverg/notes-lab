@@ -29,6 +29,8 @@ import express, { type Request } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { IMAGE_TYPES, VersionConflictError, type Deps, type ImageStatus, type ImageStorage, type Note, type NoteStore } from "./types.js";
+import { describeError } from "./s3-errors.js";
+import { thumbnailKey } from "./thumbnails.js";
 import { AuthService, COOKIE_NAME, tokenFromRequest, type AuthenticatedUser } from "./auth.js";
 
 const NOTES = Symbol("NOTES");
@@ -145,11 +147,17 @@ class NotesService {
   private async removeImagesQuietly(keys: (string | undefined)[]) {
     for (const key of keys) {
       if (!key) continue;
-      try {
-        await this.images.remove(key);
-      } catch {
-        // best effort
-      }
+      await this.removeOrLog(key, () => this.images.remove(key));
+      await this.removeOrLog(thumbnailKey(key), () => this.images.removeThumbnail(key));
+    }
+  }
+
+  // Best effort: the cleanup (cleanup.ts) finds what is left behind.
+  private async removeOrLog(key: string, remove: () => Promise<void>) {
+    try {
+      await remove();
+    } catch (error) {
+      console.warn(`Could not delete ${key}: ${describeError(error)}`);
     }
   }
 

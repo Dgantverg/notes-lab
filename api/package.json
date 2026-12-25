@@ -5,6 +5,7 @@
     "dev": "tsx watch --env-file=.env src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
+    "cleanup": "tsx --env-file=.env src/cleanup-cli.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
