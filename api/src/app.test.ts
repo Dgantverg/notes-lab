@@ -440,4 +440,68 @@ describe("notes API", () => {
     expect(confirmedB.status).toBe(200);
     expect(confirmedB.body.note.imageUrl).toBe(`https://s3.test/download/${keyB}`);
   });
+
+  const textNote = (extra: Partial<Note> = {}): Note => ({
+    id: "1", userId: "user-1", title: "t", body: "secret text", imageStatus: "none", createdAt: "2026-01-01T00:00:00.000Z", version: 1, ...extra,
+  });
+
+  it("keeps the text when an update changes only the title", async () => {
+    await notes.put(textNote());
+    const res = await client.patch("/api/notes/1").send({ title: "renamed" });
+    expect(res.status).toBe(200);
+    expect(res.body.note.title).toBe("renamed");
+    expect(res.body.note.body).toBe("secret text");
+    expect(notes.items.get("1")).toEqual(textNote({ title: "renamed", version: 2 }));
+  });
+
+  it("keeps the text when an update only adds an image", async () => {
+    await notes.put(textNote());
+    const res = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    expect(res.status).toBe(200);
+    expect(res.body.uploadUrl).toBe("https://s3.test/upload/images/1.png");
+    expect(res.body.note.body).toBe("secret text");
+    expect(notes.items.get("1")).toEqual(textNote({ imageKey: "images/1.png", imageStatus: "pending", version: 2 }));
+  });
+
+  it("clears the text when an update sends an empty body", async () => {
+    await notes.put(textNote());
+    const res = await client.patch("/api/notes/1").send({ body: "" });
+    expect(res.status).toBe(200);
+    expect(res.body.note.body).toBe("");
+    expect(notes.items.get("1")).toEqual(textNote({ body: "", version: 2 }));
+  });
+
+  it("saves an empty text when a note is created without a body", async () => {
+    const res = await client.post("/api/notes").send({ title: "No body" });
+    expect(res.status).toBe(201);
+    expect(res.body.note.body).toBe("");
+    const saved = notes.items.get(res.body.note.id);
+    expect(saved?.body).toBe("");
+    expect(saved?.title).toBe("No body");
+  });
+
+  it("rejects a too long title or text in an update and leaves the saved note unchanged", async () => {
+    await notes.put(textNote());
+    const before = structuredClone(notes.items.get("1"));
+    expect((await client.patch("/api/notes/1").send({ title: "x".repeat(101) })).status).toBe(400);
+    expect((await client.patch("/api/notes/1").send({ body: "x".repeat(2001) })).status).toBe(400);
+    expect((await client.patch("/api/notes/1").send({ title: "   " })).status).toBe(400);
+    expect(notes.items.get("1")).toEqual(before);
+
+    const maxed = await client.patch("/api/notes/1").send({ title: "x".repeat(100), body: "y".repeat(2000) });
+    expect(maxed.status).toBe(200);
+    expect(notes.items.get("1")).toEqual(textNote({ title: "x".repeat(100), body: "y".repeat(2000), version: 2 }));
+  });
+
+  it("rejects a too long text when creating a note and accepts the maximum length", async () => {
+    expect((await client.post("/api/notes").send({ title: "t", body: "x".repeat(2001) })).status).toBe(400);
+    expect((await client.post("/api/notes").send({ title: "x".repeat(101) })).status).toBe(400);
+    expect(notes.items.size).toBe(0);
+
+    const res = await client.post("/api/notes").send({ title: "x".repeat(100), body: "y".repeat(2000) });
+    expect(res.status).toBe(201);
+    const saved = notes.items.get(res.body.note.id);
+    expect(saved?.title).toBe("x".repeat(100));
+    expect(saved?.body).toBe("y".repeat(2000));
+  });
 });
