@@ -124,7 +124,7 @@ npm run dev
 
 Open <http://localhost:3000>.
 
-The API uses `http://localhost:3001` by default. Create an account at `/login`; passwords are hashed with Argon2 and the API stores a short-lived JWT in an httpOnly cookie. Override `TABLE_NAME`, `BUCKET_NAME`, `JWT_SECRET`, `USERS_TABLE_NAME`, or the AWS and CORS environment variables documented in `api/src/config.ts`.
+The API uses `http://localhost:3001` by default. Create an account at `/login`; passwords are hashed with Argon2 and the API stores a short-lived JWT in an httpOnly cookie. **Log out** on the notes page clears it. Too many login or registration attempts get HTTP 429 with a waiting time of at most a minute. Override `TABLE_NAME`, `BUCKET_NAME`, `JWT_SECRET`, `USERS_TABLE_NAME`, `TRUST_PROXY_HOPS`, or the AWS and CORS environment variables documented in `api/src/config.ts`.
 
 ## Deploying The Local Thumbnail Lambda
 

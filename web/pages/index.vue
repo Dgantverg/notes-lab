@@ -16,6 +16,10 @@ async function submitNote(payload: { title: string; body: string; image?: File }
   await store.create(payload);
 }
 
+async function logOut() {
+  if (await store.logout()) await navigateTo("/login");
+}
+
 // Only the browser has the login cookie, so the notes load there, after the
 // server-rendered page has been hydrated. After a login, await keeps the page
 // hidden until this user's notes have replaced those of an earlier user.
@@ -23,6 +27,9 @@ await useAsyncData("notes", () => store.load(), { server: false });
 </script>
 
 <template>
+  <div class="toolbar">
+    <button type="button" class="logout-button" :disabled="store.busy" @click="logOut">Log out</button>
+  </div>
   <NoteForm
     :busy="store.busy"
     :note="editingNote"

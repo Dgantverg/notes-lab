@@ -1,33 +1,13 @@
 <script setup lang="ts">
-const { public: { apiBase } } = useRuntimeConfig();
+const store = useNotesStore();
 const email = ref("");
 const password = ref("");
 const register = ref(false);
-const error = ref<string | null>(null);
-const busy = ref(false);
+// The notes page shares store.error: start without its old error.
+store.error = null;
 
 async function submit() {
-  busy.value = true;
-  error.value = null;
-  try {
-    await $fetch(`${apiBase}/api/auth/${register.value ? "register" : "login"}`, {
-      method: "POST",
-      body: { email: email.value, password: password.value },
-      credentials: "include",
-    });
-    if (register.value) {
-      await $fetch(`${apiBase}/api/auth/login`, {
-        method: "POST",
-        body: { email: email.value, password: password.value },
-        credentials: "include",
-      });
-    }
-    await navigateTo("/");
-  } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : "Unable to authenticate";
-  } finally {
-    busy.value = false;
-  }
+  if (await store.login(email.value, password.value, register.value)) await navigateTo("/");
 }
 </script>
 
@@ -37,8 +17,8 @@ async function submit() {
       <h1>{{ register ? "Create your account" : "Sign in to Notes Lab" }}</h1>
       <label>Email <input v-model="email" type="email" required autocomplete="email" /></label>
       <label>Password <input v-model="password" type="password" required minlength="8" autocomplete="current-password" /></label>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <button type="submit" :disabled="busy">{{ busy ? "Working..." : register ? "Create account" : "Sign in" }}</button>
+      <p v-if="store.error" class="error" role="alert">{{ store.error }}</p>
+      <button type="submit" :disabled="store.busy">{{ store.busy ? "Working..." : register ? "Create account" : "Sign in" }}</button>
       <button type="button" class="link-button" @click="register = !register">
         {{ register ? "Already have an account? Sign in" : "Need an account? Register" }}
       </button>

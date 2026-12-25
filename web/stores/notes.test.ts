@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
-import { errorMessage, filterNotes, useNotesStore, type NoteDto } from "./notes";
+import { authErrorMessage, errorMessage, filterNotes, useNotesStore, type NoteDto } from "./notes";
 
 const fetchMock = vi.fn();
 
@@ -138,6 +138,97 @@ describe("useNotesStore", () => {
       body: { uploadKey: "images/1-abc.png" },
     });
     expect(store.error).toBe(CONFLICT);
+  });
+
+  // Like ofetch's FetchError: the status and the Response with its headers.
+  const httpError = (status: number, headers: Record<string, string> = {}) =>
+    Object.assign(new Error(`[POST] http://api.test/api/auth/login: ${status}`), {
+      statusCode: status,
+      response: { status, headers: new Headers(headers) },
+    });
+
+  it("shows the waiting time when login or registration answers 429", async () => {
+    const store = useNotesStore();
+    const body = { email: "one@example.com", password: "password-one" };
+
+    fetchMock.mockRejectedValueOnce(httpError(429, { "Retry-After": "42" }));
+    await expect(store.login("one@example.com", "password-one", false)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledWith("http://api.test/api/auth/login", { method: "POST", body, credentials: "include" });
+    expect(store.error).toBe("Too many attempts. Try again in 42 seconds.");
+    expect(store.busy).toBe(false);
+
+    fetchMock.mockReset();
+    fetchMock.mockRejectedValueOnce(httpError(429, { "Retry-After": "7" }));
+    await expect(store.login("one@example.com", "password-one", true)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("http://api.test/api/auth/register", { method: "POST", body, credentials: "include" });
+    expect(store.error).toBe("Too many attempts. Try again in 7 seconds.");
+
+    // Without a usable Retry-After (for example not exposed by CORS) the message still reads well.
+    fetchMock.mockReset();
+    fetchMock.mockRejectedValueOnce(httpError(429));
+    await store.login("one@example.com", "password-one", false);
+    expect(store.error).toBe("Too many attempts. Try again in a minute.");
+    expect(authErrorMessage(httpError(429, { "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" }))).toBe("Too many attempts. Try again in a minute.");
+    expect(authErrorMessage(httpError(429, { "Retry-After": "0" }))).toBe("Too many attempts. Try again in a minute.");
+
+    // Other errors keep today's text.
+    const denied = httpError(401);
+    expect(authErrorMessage(denied)).toBe(denied.message);
+    expect(authErrorMessage("boom")).toBe("Unable to authenticate");
+
+    // Register, then log in; a success clears the old error.
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce({ user: {} }).mockResolvedValueOnce({ user: {} });
+    await expect(store.login("one@example.com", "password-one", true)).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "http://api.test/api/auth/register", { method: "POST", body, credentials: "include" });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "http://api.test/api/auth/login", { method: "POST", body, credentials: "include" });
+    expect(store.error).toBeNull();
+  });
+
+  it("logs out and clears the notes and the search", async () => {
+    fetchMock.mockResolvedValueOnce(undefined);
+    const store = useNotesStore();
+    store.notes.push(...notes);
+    store.query = "first";
+    store.error = "an old error";
+
+    await expect(store.logout()).resolves.toBe(true);
+
+    expect(fetchMock).toHaveBeenCalledWith("http://api.test/api/auth/logout", { method: "POST", credentials: "include" });
+    expect(store.notes).toEqual([]);
+    expect(store.query).toBe("");
+    expect(store.error).toBeNull();
+    expect(store.busy).toBe(false);
+  });
+
+  it("treats a 401 on logout as logged out", async () => {
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    const store = useNotesStore();
+    store.notes.push(...notes);
+    store.query = "first";
+
+    await expect(store.logout()).resolves.toBe(true);
+
+    expect(store.notes).toEqual([]);
+    expect(store.query).toBe("");
+    expect(store.error).toBeNull();
+    expect(store.busy).toBe(false);
+  });
+
+  it("keeps the notes and shows an error when logout fails otherwise", async () => {
+    const failure = httpError(500);
+    fetchMock.mockRejectedValueOnce(failure);
+    const store = useNotesStore();
+    store.notes.push(...notes);
+    store.query = "first";
+
+    await expect(store.logout()).resolves.toBe(false);
+
+    expect(store.notes).toEqual(notes);
+    expect(store.query).toBe("first");
+    expect(store.error).toBe(failure.message);
+    expect(store.busy).toBe(false);
   });
 });
 

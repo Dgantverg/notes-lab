@@ -20,6 +20,7 @@ import {
   Body,
   CanActivate,
   ExecutionContext,
+  HttpException,
   UseGuards,
   Req,
 } from "@nestjs/common";
@@ -31,10 +32,13 @@ import { z } from "zod";
 import { IMAGE_TYPES, VersionConflictError, type Deps, type ImageStatus, type ImageStorage, type Note, type NoteStore } from "./types.js";
 import { describeError } from "./s3-errors.js";
 import { thumbnailKey } from "./thumbnails.js";
-import { AuthService, COOKIE_NAME, tokenFromRequest, type AuthenticatedUser } from "./auth.js";
+import { AuthService, normalizeEmail, sessionCookie, tokenFromRequest, type AuthenticatedUser } from "./auth.js";
+import { ACCOUNT_LIMIT, ADDRESS_LIMIT, addressKey, AttemptLimiter, MAX_ENTRIES, WINDOW_MS } from "./rate-limit.js";
 
 const NOTES = Symbol("NOTES");
 const IMAGES = Symbol("IMAGES");
+const LIMITS = Symbol("LIMITS");
+interface Limits { address: AttemptLimiter; account: AttemptLimiter }
 const noteFields = {
   title: z.string().trim().min(1).max(100),
   body: z.string().max(2000),
@@ -49,7 +53,7 @@ const EXTENSIONS = { "image/jpeg": "jpg", "image/png": "png" } as const;
 const VERSION_CONFLICT = "This note was changed by another request. Reload it and try again.";
 const IMAGE_NOT_UPLOADED = "The image file has not been uploaded yet.";
 const IMAGE_CHECK_FAILED = "Could not check the uploaded image. Try again later.";
-const authSchema = z.object({ email: z.string().email(), password: z.string().min(8).max(200) });
+const authSchema = z.object({ email: z.string().max(254).email(), password: z.string().min(8).max(200) });
 type AuthRequest = Request & { user?: AuthenticatedUser };
 
 @Injectable()
@@ -248,22 +252,46 @@ class NotesService {
 
 @Controller("api/auth")
 class AuthController {
-  constructor(@Inject(AuthService) private readonly auth: AuthService) {}
+  constructor(
+    @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(LIMITS) private readonly limits: Limits,
+  ) {}
+
+  // Counts every attempt with valid input, before any hashing. Synchronous, so parallel requests
+  // cannot slip through. A blocked address does not count against the account, so it cannot keep
+  // burning a victim's account counter. The answer is the same for known and unknown emails.
+  private countAttempt(request: Request, email: string) {
+    const address = this.limits.address.hit(addressKey(request.ip));
+    const result = address.allowed ? this.limits.account.hit(normalizeEmail(email)) : address;
+    if (result.allowed) return;
+    request.res?.setHeader("Retry-After", String(result.retryAfterSeconds));
+    throw new HttpException(`Too many attempts. Try again in ${result.retryAfterSeconds} seconds.`, HttpStatus.TOO_MANY_REQUESTS);
+  }
 
   @Post("register")
-  async register(@Body() body: unknown) {
+  async register(@Body() body: unknown, @Req() request: Request) {
     const { email, password } = parse(authSchema, body);
+    this.countAttempt(request, email);
     return { user: await this.auth.register(email, password) };
   }
 
   @Post("login")
   async login(@Body() body: unknown, @Req() request: Request) {
     const { email, password } = parse(authSchema, body);
+    this.countAttempt(request, email);
     const user = await this.auth.login(email, password);
+    // Only the account counter: clearing the address counter would let an attacker reset it with their own account.
+    this.limits.account.clear(normalizeEmail(email));
     const token = await this.auth.issueToken(user);
-    const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-    request.res?.setHeader("Set-Cookie", `${COOKIE_NAME}=${token}; HttpOnly; Path=/; Max-Age=900; SameSite=Lax${secure}`);
+    request.res?.setHeader("Set-Cookie", sessionCookie(token, 900));
     return { user };
+  }
+
+  @Post("logout")
+  @UseGuards(AuthGuard)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  logout(@Req() request: Request) {
+    request.res?.setHeader("Set-Cookie", sessionCookie("", 0));
   }
 
   @Get("me")
@@ -297,6 +325,17 @@ class NotesModule {
         { provide: AuthService, useFactory: () => new AuthService(deps.users, deps.jwtSecret) },
         { provide: NOTES, useValue: deps.notes },
         { provide: IMAGES, useValue: deps.images },
+        // Fresh counters for every app, so every test starts at zero.
+        {
+          provide: LIMITS,
+          useFactory: (): Limits => {
+            const now = deps.now ?? Date.now;
+            return {
+              address: new AttemptLimiter({ limit: ADDRESS_LIMIT, windowMs: WINDOW_MS, maxEntries: MAX_ENTRIES, now }),
+              account: new AttemptLimiter({ limit: ACCOUNT_LIMIT, windowMs: WINDOW_MS, maxEntries: MAX_ENTRIES, now }),
+            };
+          },
+        },
       ],
     };
   }
@@ -304,7 +343,10 @@ class NotesModule {
 
 export async function createApp(deps: Deps): Promise<INestApplication> {
   const app = await NestFactory.create(NotesModule.register(deps), { bodyParser: false });
-  app.enableCors({ origin: deps.corsOrigin, credentials: true });
+  // With 0, X-Forwarded-For is ignored and request.ip is the socket address.
+  app.getHttpAdapter().getInstance().set("trust proxy", deps.trustProxyHops ?? 0);
+  // The website runs on another origin and must read Retry-After to show the waiting time.
+  app.enableCors({ origin: deps.corsOrigin, credentials: true, exposedHeaders: ["Retry-After"] });
   app.use(express.json({ limit: "10kb" }));
   await app.init();
   return app;

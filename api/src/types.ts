@@ -40,9 +40,12 @@ export interface User {
   passwordHash: string;
 }
 
+// Thrown by UserStore.put when a user with this email already exists.
+export class EmailTakenError extends Error {}
+
 export interface UserStore {
   getByEmail(email: string): Promise<User | undefined>;
-  put(user: User): Promise<void>;
+  put(user: User): Promise<void>; // creates the user; throws EmailTakenError if the email exists
 }
 
 export interface ImageStorage {
@@ -61,4 +64,6 @@ export interface Deps {
   users: UserStore;
   corsOrigin: string;
   jwtSecret: string;
+  trustProxyHops?: number; // proxies whose X-Forwarded-For is trusted; default 0
+  now?: () => number; // clock for the attempt limits; default Date.now
 }

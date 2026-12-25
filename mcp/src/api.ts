@@ -34,6 +34,14 @@ export function isLocalApiUrl(value: string): boolean {
   return isSafeApiUrl(value) && LOCAL_HOSTS.includes(new URL(value).hostname);
 }
 
+// The waiting time for a 429. Only a whole number from Retry-After is used, never the response body,
+// so no server-written text reaches the AI model.
+function tooManyAttempts(response: Response): string {
+  const value = response.headers.get("Retry-After") ?? "";
+  const seconds = /^\d{1,4}$/.test(value) ? Number(value) : 0;
+  return seconds >= 1 && seconds <= 3600 ? `Try again in ${seconds} seconds.` : "Try again later.";
+}
+
 // Talks to the notes REST API as one user. Error messages reach the AI model,
 // so they must never contain the credentials or the token.
 export class NotesApi {
@@ -51,6 +59,9 @@ export class NotesApi {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
     });
+    if (response.status === 429) {
+      throw new Error(`The notes API refused to create the account after too many attempts. ${tooManyAttempts(response)}`);
+    }
     if (response.status === 401) return false;
     if (response.status === 400) {
       throw new Error("The notes API rejected the account. Check that NOTES_EMAIL is an email address and that NOTES_PASSWORD is long enough.");
@@ -123,6 +134,9 @@ export class NotesApi {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
     });
+    if (response.status === 429) {
+      throw new Error(`Login to the notes API was refused after too many attempts. ${tooManyAttempts(response)}`);
+    }
     if (response.status === 400 || response.status === 401) {
       throw new Error("Login to the notes API failed. Check NOTES_EMAIL and NOTES_PASSWORD in mcp/.env.");
     }

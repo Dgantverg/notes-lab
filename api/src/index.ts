@@ -9,6 +9,7 @@ const start = async () => {
     users: new DynamoUserStore(),
     corsOrigin: config.corsOrigin,
     jwtSecret: config.jwtSecret,
+    trustProxyHops: config.trustProxyHops,
   });
   await app.listen(config.port);
   console.log(`API listening on http://localhost:${config.port}`);

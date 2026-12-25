@@ -34,6 +34,7 @@ Open http://localhost:3000 and create an account. LocalStack loses all data when
 | `api/src/app.test.ts` | Testing with in-memory fakes and supertest |
 | `api/src/aws.ts` | AWS SDK v3, DynamoDB document client, paginated Query, conditional writes, presigned URLs, LocalStack vs real AWS |
 | `api/src/auth.ts` | Passwords hashed with Argon2, a 15-minute JWT in an httpOnly cookie |
+| `api/src/rate-limit.ts` | Limit on login and registration attempts, counted in memory |
 | `api/src/config.ts` | Environment-based config; one build runs locally, in Docker and on AWS |
 | `api/Dockerfile` | Multi-stage build, production-only dependencies, non-root user |
 | `localstack/init.sh` | Bucket, CORS, tables and index (infrastructure as a script) |
@@ -64,7 +65,7 @@ These earlier exercises are already built. Read the code to see one solution:
 
 ## Going to real AWS
 
-**The project is not ready for the internet yet.** Login and registration have no attempt limit, among other gaps; [NL-14](tickets/NL-14.md) must be done first.
+**Read the [known limits](#known-limits) first.** This is a learning project. Login and registration are protected against repeated attempts, but other gaps remain.
 
 1. Create the resources as in `localstack/init.sh`: the notes table with its index, the users table and an S3 bucket. Add a CORS rule for your frontend origin.
 2. Remove `AWS_ENDPOINT_URL` and `PUBLIC_S3_ENDPOINT` from the environment. The SDK then uses real AWS.
@@ -76,8 +77,23 @@ These earlier exercises are already built. Read the code to see one solution:
    - `s3:DeleteObject` on `arn:aws:s3:::<bucket>/thumbnails/*`
 
    A presigned URL has only the permissions of the identity that signed it.
-4. Push the API image to ECR and run it on ECS Fargate or App Runner. Set `CORS_ORIGIN` to the site's URL.
+4. Push the API image to ECR and run it on ECS Fargate or App Runner. Set `CORS_ORIGIN` to the site's URL, and `TRUST_PROXY_HOPS` as described below.
 5. Build the Nuxt app with `NUXT_PUBLIC_API_BASE` pointing at the API, and deploy `.output` to a Node host or container.
+
+### Login limits behind a proxy
+
+In 60 seconds the API accepts 20 login and registration attempts per address and 5 per account. After that it answers 429 and says how long to wait.
+
+Behind a load balancer or proxy, the API sees the proxy's address instead of the user's. It then needs the `X-Forwarded-For` header, the only header it can trust for this. `TRUST_PROXY_HOPS` says how many proxies stand in front of the API, from 0 to 5:
+
+- **0 (default):** the header is ignored. Correct if clients connect directly.
+- **1:** one proxy, such as a single load balancer that adds the client's address to the header.
+- **Too low:** all users share one address, so a few of them can block everyone.
+- **Too high:** clients can invent an address and avoid the limit per address.
+
+Make sure the API can be reached only through the proxy. Otherwise a client can connect directly and send its own header.
+
+The limit does not stop an attacker with very many addresses, such as a botnet. For a public API, also add a rate limit for `/api/auth/*` in front of it, for example an AWS WAF rule.
 
 ## Cleaning up leftover files
 
@@ -102,7 +118,10 @@ The shared configuration also requires `JWT_SECRET`, although the cleanup does n
 ## Known limits
 
 - A presigned PUT cannot enforce a maximum file size. Use a presigned POST policy for that.
-- Not ready for the internet: login and registration need more protection first, see [NL-14](tickets/NL-14.md).
+- The login limits are counted in memory: each API instance counts separately, and a restart sets the counters to zero.
+- Someone who keeps sending wrong passwords for an account can keep blocking its login, for at most a minute at a time.
+- Logging out clears the cookie. A copied token still works until it expires, at most 15 minutes after the login.
+- Registration refuses an email that already has an account, so it reveals that the account exists. Avoiding this needs email confirmation.
 - A user's notes are loaded all at once, without pages. Only the cleanup command scans the whole table.
 - The thumbnail Lambda cannot be deployed with this LocalStack setup, because `docker-compose.yml` starts only S3 and DynamoDB. The website does not show thumbnails yet.
 - The API tests use in-memory fakes. CI does not run the app against LocalStack.
