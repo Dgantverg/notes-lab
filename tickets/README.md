@@ -19,8 +19,10 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 | [NL-13](NL-13.md) | Add the security step to the factory | NL-2 | Claude session |
 | [NL-14](NL-14.md) | Protect login and registration | – | Claude session |
 | [NL-15](NL-15.md) | Upgrade the website to Nuxt 4 | – | Claude session |
+| [NL-16](NL-16.md) | Confirm an image only if its file was uploaded | NL-8 | Factory |
+| [NL-17](NL-17.md) | Keep the note text when an update leaves it out | – | Factory |
 
-**Order:** NL-11, NL-2, NL-5, NL-13, NL-3, NL-4, then NL-6, NL-12 and the rest. NL-9 and NL-15 fit anywhere. NL-14 must be done before the API is reachable from the internet.
+**Order:** NL-11, NL-2, NL-5, NL-13, NL-3, NL-4, then NL-6, NL-12 and the rest. NL-9 and NL-15 fit anywhere. NL-16 and NL-17 come after NL-8, because they change the same code. NL-14 must be done before the API is reachable from the internet.
 
 ## Security in every ticket
 
