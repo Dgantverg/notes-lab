@@ -29,9 +29,18 @@ class MemoryNotes implements NoteStore {
 }
 class FakeImages implements ImageStorage {
   removed: string[] = [];
+  // Every key exists unless it is in `missing`; `existsError` makes the check throw like an S3 failure.
+  missing = new Set<string>();
+  existsError?: Error;
+  checked: string[] = [];
   async uploadUrl(key: string) { return `https://s3.test/upload/${key}`; }
   async downloadUrl(key: string) { return `https://s3.test/download/${key}`; }
   async remove(key: string) { this.removed.push(key); }
+  async exists(key: string) {
+    this.checked.push(key);
+    if (this.existsError) throw this.existsError;
+    return !this.missing.has(key);
+  }
 }
 class MemoryUsers implements UserStore {
   items = new Map<string, User>();
@@ -503,5 +512,187 @@ describe("notes API", () => {
     const saved = notes.items.get(res.body.note.id);
     expect(saved?.title).toBe("x".repeat(100));
     expect(saved?.body).toBe("y".repeat(2000));
+  });
+
+  const NOT_UPLOADED = "The image file has not been uploaded yet.";
+  const CHECK_FAILED = "Could not check the uploaded image. Try again later.";
+
+  it("returns 409 and keeps the note pending when a first image is confirmed before its file is uploaded", async () => {
+    const created = await client.post("/api/notes").send({ title: "t", imageContentType: "image/png" });
+    const id = created.body.note.id;
+    const key = created.body.uploadKey;
+    images.missing.add(key);
+    const before = structuredClone(notes.items.get(id));
+
+    for (const body of [{}, { uploadKey: key }]) {
+      const res = await client.post(`/api/notes/${id}/image/confirm`).send(body);
+      expect(res.status).toBe(409);
+      expect(res.body.message).toBe(NOT_UPLOADED);
+    }
+    expect(notes.items.get(id)).toEqual(before);
+    expect(images.removed).toEqual([]);
+    expect(images.checked).toEqual([key, key]);
+    const listed = await client.get("/api/notes");
+    expect(listed.body[0].imageStatus).toBe("pending");
+    expect(listed.body[0].imageUrl).toBeUndefined();
+  });
+
+  it("returns 409, deletes nothing and keeps the old image visible when a replacement is confirmed before its file is uploaded", async () => {
+    await notes.put(readyNote({ version: 1 }));
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    const pendingKey = replaced.body.uploadKey;
+    images.missing.add(pendingKey);
+    const before = structuredClone(notes.items.get("1"));
+
+    for (const body of [{}, { uploadKey: pendingKey }]) {
+      const res = await client.post("/api/notes/1/image/confirm").send(body);
+      expect(res.status).toBe(409);
+      expect(res.body.message).toBe(NOT_UPLOADED);
+    }
+    expect(notes.items.get("1")).toEqual(before);
+    expect(images.removed).toEqual([]);
+    const listed = await client.get("/api/notes");
+    expect(listed.body[0].imageStatus).toBe("ready");
+    expect(listed.body[0].imageUrl).toBe("https://s3.test/download/images/1.png");
+  });
+
+  it("does not switch to another tab's replacement that is not uploaded yet", async () => {
+    await notes.put(readyNote({ version: 1 }));
+    const tabA = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    const keyA = tabA.body.uploadKey;
+    const tabB = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    const keyB = tabB.body.uploadKey;
+    expect(keyB).not.toBe(keyA);
+    expect(images.removed).toEqual([keyA]);
+    images.missing.add(keyB);
+    const before = structuredClone(notes.items.get("1"));
+
+    // Tab A confirms without naming its key: the API must not switch to tab B's missing file.
+    const confirmA = await client.post("/api/notes/1/image/confirm");
+    expect(confirmA.status).toBe(409);
+    expect(confirmA.body.message).toBe(NOT_UPLOADED);
+    // Tab A names its own key: stale, refused without asking S3.
+    const checkedBefore = images.checked.length;
+    expect((await client.post("/api/notes/1/image/confirm").send({ uploadKey: keyA })).status).toBe(409);
+    expect(images.checked).toHaveLength(checkedBefore);
+
+    expect(images.checked).toEqual([keyB]);
+    expect(notes.items.get("1")).toEqual(before);
+    expect(images.removed).toEqual([keyA]);
+    const listed = await client.get("/api/notes");
+    expect(listed.body[0].imageStatus).toBe("ready");
+    expect(listed.body[0].imageUrl).toBe("https://s3.test/download/images/1.png");
+  });
+
+  it("confirms the same upload once its file is there", async () => {
+    // First image.
+    const created = await client.post("/api/notes").send({ title: "t", imageContentType: "image/png" });
+    const id = created.body.note.id;
+    const firstKey = created.body.uploadKey;
+    images.missing.add(firstKey);
+    expect((await client.post(`/api/notes/${id}/image/confirm`).send({ uploadKey: firstKey })).status).toBe(409);
+    images.missing.delete(firstKey);
+    const confirmedFirst = await client.post(`/api/notes/${id}/image/confirm`).send({ uploadKey: firstKey });
+    expect(confirmedFirst.status).toBe(200);
+    expect(confirmedFirst.body.note.imageStatus).toBe("ready");
+    expect(confirmedFirst.body.note.imageUrl).toBe(`https://s3.test/download/${firstKey}`);
+    expect(images.removed).toEqual([]);
+
+    // Replacement.
+    await notes.put(readyNote({ version: 1 }));
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    const pendingKey = replaced.body.uploadKey;
+    images.missing.add(pendingKey);
+    expect((await client.post("/api/notes/1/image/confirm").send({ uploadKey: pendingKey })).status).toBe(409);
+    expect(images.removed).toEqual([]);
+    images.missing.delete(pendingKey);
+    const confirmedReplacement = await client.post("/api/notes/1/image/confirm").send({ uploadKey: pendingKey });
+    expect(confirmedReplacement.status).toBe(200);
+    expect(confirmedReplacement.body.note.imageUrl).toBe(`https://s3.test/download/${pendingKey}`);
+    expect(images.removed).toEqual(["images/1.png"]);
+    expect(notes.items.get("1")?.imageKey).toBe(pendingKey);
+  });
+
+  it("returns 503 with a fixed message and changes nothing when S3 cannot say whether the file exists", async () => {
+    await notes.put(readyNote({ version: 1 }));
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    const created = await client.post("/api/notes").send({ title: "t", imageContentType: "image/png" });
+    const id = created.body.note.id;
+    const beforeReplacement = structuredClone(notes.items.get("1"));
+    const beforeFirst = structuredClone(notes.items.get(id));
+    images.existsError = new Error("InternalError: arn:aws:s3:::internal-bucket/images/1.png");
+
+    for (const [url, uploadKey] of [["/api/notes/1/image/confirm", replaced.body.uploadKey], [`/api/notes/${id}/image/confirm`, created.body.uploadKey]]) {
+      const res = await client.post(url).send({ uploadKey });
+      expect(res.status).toBe(503);
+      expect(res.body.message).toBe(CHECK_FAILED);
+      expect(JSON.stringify(res.body)).not.toContain("internal-bucket");
+      expect(JSON.stringify(res.body)).not.toContain("arn:aws");
+    }
+    expect(notes.items.get("1")).toEqual(beforeReplacement);
+    expect(notes.items.get(id)).toEqual(beforeFirst);
+    expect(notes.items.get(id)?.imageStatus).toBe("pending");
+    expect(images.removed).toEqual([]);
+  });
+
+  it("never confirms the file of an earlier failed first upload when the upload is retried", async () => {
+    const created = await client.post("/api/notes").send({ title: "t", imageContentType: "image/png" });
+    const id = created.body.note.id;
+    const firstKey = created.body.uploadKey;
+    expect(firstKey).toBe(`images/${id}.png`);
+    expect((await client.post(`/api/notes/${id}/image/fail`).send({ uploadKey: firstKey })).status).toBe(200);
+
+    const retried = await client.patch(`/api/notes/${id}`).send({ imageContentType: "image/png" });
+    expect(retried.status).toBe(200);
+    const retryKey = retried.body.uploadKey;
+    expect(retryKey).not.toBe(firstKey);
+    expect(retryKey).toMatch(new RegExp(`^images/${id}-[0-9a-f-]+\\.png$`));
+
+    // The earlier file exists, the retry's file does not.
+    images.missing.add(retryKey);
+    expect((await client.post(`/api/notes/${id}/image/confirm`).send({ uploadKey: firstKey })).status).toBe(409);
+    const withoutKey = await client.post(`/api/notes/${id}/image/confirm`);
+    expect(withoutKey.status).toBe(409);
+    expect(withoutKey.body.message).toBe(NOT_UPLOADED);
+    expect(notes.items.get(id)).toMatchObject({ imageKey: retryKey, imageStatus: "pending" });
+    expect(images.checked).not.toContain(firstKey);
+
+    images.missing.delete(retryKey);
+    const confirmed = await client.post(`/api/notes/${id}/image/confirm`);
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.note.imageUrl).toBe(`https://s3.test/download/${retryKey}`);
+    expect(images.checked).not.toContain(firstKey);
+  });
+
+  it("answers 404 without asking S3 when another user confirms an image", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-pending.png", version: 1 }));
+    await notes.put({ id: "2", userId: "user-1", title: "t", body: "", imageKey: "images/2.png", imageStatus: "pending", createdAt: "2026-01-01T00:00:00.000Z", version: 1 });
+    const before1 = structuredClone(notes.items.get("1"));
+    const before2 = structuredClone(notes.items.get("2"));
+    await client.post("/api/auth/login").send({ email: "two@example.com", password: "password-two" });
+
+    expect((await client.post("/api/notes/1/image/confirm")).status).toBe(404);
+    expect((await client.post("/api/notes/1/image/confirm").send({ uploadKey: "images/1-pending.png" })).status).toBe(404);
+    expect((await client.post("/api/notes/2/image/confirm")).status).toBe(404);
+    expect(images.checked).toEqual([]);
+    expect(images.removed).toEqual([]);
+    expect(notes.items.get("1")).toEqual(before1);
+    expect(notes.items.get("2")).toEqual(before2);
+  });
+
+  it("never asks S3 when an upload is marked as failed", async () => {
+    images.existsError = new Error("S3 down");
+    const created = await client.post("/api/notes").send({ title: "t", imageContentType: "image/png" });
+    const failedFirst = await client.post(`/api/notes/${created.body.note.id}/image/fail`);
+    expect(failedFirst.status).toBe(200);
+    expect(failedFirst.body.note.imageStatus).toBe("failed");
+
+    await notes.put(readyNote({ version: 1 }));
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    const failedReplacement = await client.post("/api/notes/1/image/fail").send({ uploadKey: replaced.body.uploadKey });
+    expect(failedReplacement.status).toBe(200);
+    expect(failedReplacement.body.note.imageUrl).toBe("https://s3.test/download/images/1.png");
+    expect(images.removed).toEqual([replaced.body.uploadKey]);
+    expect(images.checked).toEqual([]);
   });
 });

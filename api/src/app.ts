@@ -12,6 +12,7 @@ import {
   Injectable,
   Module,
   NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
   Param,
   Patch,
@@ -44,6 +45,8 @@ const updateNoteSchema = z.object(noteFields).partial();
 const confirmSchema = z.object({ uploadKey: z.string().max(200) }).partial();
 const EXTENSIONS = { "image/jpeg": "jpg", "image/png": "png" } as const;
 const VERSION_CONFLICT = "This note was changed by another request. Reload it and try again.";
+const IMAGE_NOT_UPLOADED = "The image file has not been uploaded yet.";
+const IMAGE_CHECK_FAILED = "Could not check the uploaded image. Try again later.";
 const authSchema = z.object({ email: z.string().email(), password: z.string().min(8).max(200) });
 type AuthRequest = Request & { user?: AuthenticatedUser };
 
@@ -150,6 +153,17 @@ class NotesService {
     }
   }
 
+  // The S3 error is dropped on purpose: its message (bucket, ARN) must never reach the browser.
+  private async assertUploaded(key: string) {
+    let uploaded: boolean;
+    try {
+      uploaded = await this.images.exists(key);
+    } catch {
+      throw new ServiceUnavailableException(IMAGE_CHECK_FAILED);
+    }
+    if (!uploaded) throw new ConflictException(IMAGE_NOT_UPLOADED);
+  }
+
   async update(userId: string, id: string, input: unknown) {
     const note = await this.ownedNote(id, userId);
     const readVersion = note.version;
@@ -191,6 +205,8 @@ class NotesService {
     if (note.pendingImageKey) {
       const pendingKey = note.pendingImageKey;
       if (status === "ready") {
+        // Before any change or delete: a refused confirm must leave the old image in place.
+        await this.assertUploaded(pendingKey);
         const oldKey = note.imageKey;
         note.imageKey = pendingKey;
         note.pendingImageKey = undefined;
@@ -205,6 +221,7 @@ class NotesService {
       return { note: await this.toDto(note) };
     }
     if (!note.imageKey || note.imageStatus !== "pending") throw new ConflictException("Note has no pending image upload");
+    if (status === "ready") await this.assertUploaded(note.imageKey);
     note.imageStatus = status;
     await this.save(note, readVersion);
     return { note: await this.toDto(note) };

@@ -9,12 +9,14 @@ import {
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { config } from "./config.js";
 import { noteCondition } from "./conditions.js";
+import { isMissingObject, s3Warning } from "./s3-errors.js";
 import { VersionConflictError, type ImageStorage, type ImageType, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
 
 // LocalStack accepts any credentials; real AWS uses the default provider chain
@@ -135,5 +137,17 @@ export class S3ImageStorage implements ImageStorage {
 
   async remove(key: string): Promise<void> {
     await this.s3.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: key }));
+  }
+
+  async exists(key: string): Promise<boolean> {
+    try {
+      await this.s3.send(new HeadObjectCommand({ Bucket: config.bucketName, Key: key }));
+      return true;
+    } catch (error) {
+      const warning = s3Warning(error);
+      if (warning) console.warn(warning);
+      if (isMissingObject(error)) return false;
+      throw error;
+    }
   }
 }
