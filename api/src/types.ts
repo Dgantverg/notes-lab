@@ -49,6 +49,8 @@ export interface ImageStorage {
   uploadUrl(key: string, contentType: ImageType): Promise<string>;
   downloadUrl(key: string): Promise<string>;
   remove(key: string): Promise<void>;
+  // Deletes the thumbnail that the Lambda made for this image. Succeeds if there is none.
+  removeThumbnail(imageKey: string): Promise<void>;
   // true only if the object is in S3; false if S3 answers 403 or 404; throws on any other error.
   exists(key: string): Promise<boolean>;
 }

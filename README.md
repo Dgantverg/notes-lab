@@ -62,10 +62,31 @@ Open http://localhost:3000. `cd api && npm test` runs the API tests (no AWS need
 3. Give the API an IAM role, not access keys. Minimum permissions:
    - `dynamodb:PutItem`, `GetItem`, `Scan`, `DeleteItem` on the table
    - `s3:PutObject`, `GetObject`, `DeleteObject` on `arn:aws:s3:::<bucket>/images/*`
+   - `s3:DeleteObject` on `arn:aws:s3:::<bucket>/thumbnails/*`
 
    A presigned URL has only the permissions of the identity that signed it.
 4. Push the API image to ECR and run it on ECS Fargate or App Runner. Set `CORS_ORIGIN` to the site's URL.
 5. Build the Nuxt app with `NUXT_PUBLIC_API_BASE` pointing at the API, and deploy `.output` to a Node host or container.
+
+## Cleaning up leftover files
+
+The API deletes an image and its thumbnail together with the note. If S3 fails at that moment, the API logs the file name and the file stays. Uploads that lost a race, and thumbnails made after a deletion, can stay as well. The cleanup finds files that no note uses:
+
+```bash
+cd api
+npm run cleanup               # only lists the files
+npm run cleanup -- --delete   # deletes them
+```
+
+It uses the bucket and table from `api/.env` and prints their names first. It keeps every image and pending image that a note names, their thumbnails, and all files younger than one day. It deletes nothing if it cannot read all files and notes, or if there are no notes at all.
+
+On AWS, run `node dist/cleanup-cli.js` with its own role, not the API's:
+
+- `dynamodb:Scan` on the table
+- `s3:ListBucket` on `arn:aws:s3:::<bucket>`, limited by the condition `s3:prefix` to `images/*` and `thumbnails/*`
+- `s3:DeleteObject` on `arn:aws:s3:::<bucket>/images/*` and `thumbnails/*`
+
+The shared configuration also requires `JWT_SECRET`, although the cleanup does not use it. Give it a random value of its own, not the API's secret.
 
 ## Known limits
 

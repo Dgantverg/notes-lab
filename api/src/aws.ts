@@ -5,18 +5,22 @@ import {
   GetCommand,
   QueryCommand,
   PutCommand,
+  ScanCommand,
 } from "@aws-sdk/lib-dynamodb";
 import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import type { CleanupStorage, NoteFiles, StoredFile } from "./cleanup.js";
 import { config } from "./config.js";
 import { noteCondition } from "./conditions.js";
 import { isMissingObject, s3Warning } from "./s3-errors.js";
+import { thumbnailKey } from "./thumbnails.js";
 import { VersionConflictError, type ImageStorage, type ImageType, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
 
 // LocalStack accepts any credentials; real AWS uses the default provider chain
@@ -139,6 +143,10 @@ export class S3ImageStorage implements ImageStorage {
     await this.s3.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: key }));
   }
 
+  async removeThumbnail(imageKey: string): Promise<void> {
+    await this.remove(thumbnailKey(imageKey));
+  }
+
   async exists(key: string): Promise<boolean> {
     try {
       await this.s3.send(new HeadObjectCommand({ Bucket: config.bucketName, Key: key }));
@@ -149,5 +157,47 @@ export class S3ImageStorage implements ImageStorage {
       if (isMissingObject(error)) return false;
       throw error;
     }
+  }
+}
+
+// Used only by the cleanup command, never by the API.
+export class AwsCleanupStorage implements CleanupStorage {
+  private readonly doc = DynamoDBDocumentClient.from(new DynamoDBClient({ region: config.region, ...localOnly }));
+  private readonly s3 = new S3Client({ region: config.region, forcePathStyle: Boolean(config.awsEndpoint), ...localOnly });
+
+  async listFiles(): Promise<StoredFile[]> {
+    const files: StoredFile[] = [];
+    for (const Prefix of ["images/", "thumbnails/"]) {
+      let ContinuationToken: string | undefined;
+      do {
+        const res = await this.s3.send(new ListObjectsV2Command({ Bucket: config.bucketName, Prefix, ContinuationToken }));
+        for (const { Key, LastModified } of res.Contents ?? []) if (Key) files.push({ key: Key, lastModified: LastModified });
+        ContinuationToken = res.NextContinuationToken;
+      } while (ContinuationToken);
+    }
+    return files;
+  }
+
+  // Reads every page, strongly consistent: a note missing here would lose its image.
+  async listNotes(): Promise<NoteFiles[]> {
+    const notes: NoteFiles[] = [];
+    let ExclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const res = await this.doc.send(
+        new ScanCommand({
+          TableName: config.tableName,
+          ProjectionExpression: "imageKey, pendingImageKey",
+          ConsistentRead: true,
+          ExclusiveStartKey,
+        }),
+      );
+      notes.push(...((res.Items ?? []) as NoteFiles[]));
+      ExclusiveStartKey = res.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    return notes;
+  }
+
+  async removeFile(key: string): Promise<void> {
+    await this.s3.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: key }));
   }
 }

@@ -1,9 +1,10 @@
 import request from "supertest";
 import argon2 from "argon2";
 import { SignJWT } from "jose";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { INestApplication } from "@nestjs/common";
 import { createApp } from "./app.js";
+import { thumbnailKey } from "./thumbnails.js";
 import { VersionConflictError, type ImageStorage, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
 
 // In-memory fakes: tests need neither AWS nor LocalStack.
@@ -35,7 +36,21 @@ class FakeImages implements ImageStorage {
   checked: string[] = [];
   async uploadUrl(key: string) { return `https://s3.test/upload/${key}`; }
   async downloadUrl(key: string) { return `https://s3.test/download/${key}`; }
-  async remove(key: string) { this.removed.push(key); }
+  // Deleting a key or thumbnail in `undeletable` fails like S3 does, with details that must not be logged.
+  undeletable = new Set<string>();
+  removedThumbnails: string[] = [];
+  async remove(key: string) { this.failIfUndeletable(key); this.removed.push(key); }
+  async removeThumbnail(imageKey: string) {
+    const key = thumbnailKey(imageKey);
+    this.failIfUndeletable(key);
+    this.removedThumbnails.push(key);
+  }
+  private failIfUndeletable(key: string) {
+    if (!this.undeletable.has(key)) return;
+    throw Object.assign(new Error(`https://s3.test/${key}?X-Amz-Signature=abc arn:aws:s3:::internal-bucket`), {
+      name: "SlowDown", $metadata: { httpStatusCode: 503 },
+    });
+  }
   async exists(key: string) {
     this.checked.push(key);
     if (this.existsError) throw this.existsError;
@@ -65,6 +80,8 @@ describe("notes API", () => {
     client = request.agent(app.getHttpServer());
     await client.post("/api/auth/login").send({ email: "one@example.com", password: "password-one" });
   });
+
+  afterEach(() => { vi.restoreAllMocks(); });
 
   it("rejects missing and invalid authentication", async () => {
     expect((await request(app.getHttpServer()).get("/api/notes")).status).toBe(401);
@@ -694,5 +711,34 @@ describe("notes API", () => {
     expect(failedReplacement.body.note.imageUrl).toBe("https://s3.test/download/images/1.png");
     expect(images.removed).toEqual([replaced.body.uploadKey]);
     expect(images.checked).toEqual([]);
+  });
+
+  it("deletes the thumbnails of a replaced, a failed and a deleted image", async () => {
+    await notes.put(readyNote({ version: 1 }));
+    const failed = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    await client.post("/api/notes/1/image/fail").send({ uploadKey: failed.body.uploadKey });
+    expect(images.removedThumbnails).toEqual([thumbnailKey(failed.body.uploadKey)]);
+
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    await client.post("/api/notes/1/image/confirm").send({ uploadKey: replaced.body.uploadKey });
+    expect(images.removedThumbnails.slice(1)).toEqual(["thumbnails/1.jpg"]);
+
+    expect((await client.delete("/api/notes/1")).status).toBe(204);
+    expect(images.removedThumbnails.slice(2)).toEqual([thumbnailKey(replaced.body.uploadKey)]);
+  });
+
+  it("logs a failed deletion without links or note text and still deletes the rest", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await notes.put(readyNote({ title: "private title", body: "secret text", pendingImageKey: "images/1-pending.png", version: 1 }));
+    images.undeletable.add("images/1.png").add("thumbnails/1-pending.jpg");
+
+    expect((await client.delete("/api/notes/1")).status).toBe(204);
+    expect(images.removed).toEqual(["images/1-pending.png"]);
+    expect(images.removedThumbnails).toEqual(["thumbnails/1.jpg"]);
+    // The exact lines: nothing else, so no link, token, bucket or note text.
+    expect(warn.mock.calls).toEqual([
+      ["Could not delete images/1.png: SlowDown, status 503"],
+      ["Could not delete thumbnails/1-pending.jpg: SlowDown, status 503"],
+    ]);
   });
 });

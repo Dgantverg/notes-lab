@@ -16,5 +16,12 @@ export function s3Warning(error: unknown): string | undefined {
   const { name, $metadata } = (error ?? {}) as { name?: unknown; $metadata?: { httpStatusCode?: unknown } };
   const status = $metadata?.httpStatusCode;
   if (status === 404 || name === "NotFound" || name === "NoSuchKey") return undefined;
-  return `S3 could not check an uploaded image: ${typeof name === "string" ? name : "unknown error"}, status ${typeof status === "number" ? status : "none"}`;
+  return `S3 could not check an uploaded image: ${describeError(error)}`;
+}
+
+// Never the message: it can contain the bucket, an ARN or a link.
+export function describeError(error: unknown): string {
+  const { name, $metadata } = (error ?? {}) as { name?: unknown; $metadata?: { httpStatusCode?: unknown } };
+  const status = $metadata?.httpStatusCode;
+  return `${typeof name === "string" ? name : "unknown error"}, status ${typeof status === "number" ? status : "none"}`;
 }
