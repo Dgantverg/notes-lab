@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const COOKIE_NAME = "notes_access_token";
 const TIMEOUT_MS = 10_000;
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 const UNREACHABLE = "Cannot reach the notes API. Check that it is running and that NOTES_API_URL is correct.";
 const MAYBE_SAVED = "The note may already be saved: check with search_notes before trying again.";
 
@@ -26,7 +27,11 @@ export interface ApiOptions {
 export function isSafeApiUrl(value: string): boolean {
   if (!URL.canParse(value)) return false;
   const { protocol, hostname } = new URL(value);
-  return protocol === "https:" || (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));
+  return protocol === "https:" || (protocol === "http:" && LOCAL_HOSTS.includes(hostname));
+}
+
+export function isLocalApiUrl(value: string): boolean {
+  return isSafeApiUrl(value) && LOCAL_HOSTS.includes(new URL(value).hostname);
 }
 
 // Talks to the notes REST API as one user. Error messages reach the AI model,
@@ -36,6 +41,23 @@ export class NotesApi {
   private pendingLogin?: Promise<string>;
 
   constructor(private readonly options: ApiOptions) {}
+
+  // Only for the demo data command, never a tool. Returns false if the API refuses the account,
+  // which normally means that it exists; the login then shows whether the password is right.
+  async register(): Promise<boolean> {
+    const { email, password } = this.options;
+    const response = await this.send("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    if (response.status === 401) return false;
+    if (response.status === 400) {
+      throw new Error("The notes API rejected the account. Check that NOTES_EMAIL is an email address and that NOTES_PASSWORD is long enough.");
+    }
+    if (!response.ok) throw new Error(`The notes API could not create the account (HTTP ${response.status}). Check that LocalStack is running.`);
+    return true;
+  }
 
   async listNotes(): Promise<Note[]> {
     const response = await this.authorized("/api/notes");
