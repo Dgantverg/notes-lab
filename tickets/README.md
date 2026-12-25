@@ -22,8 +22,9 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 | [NL-16](NL-16.md) | Confirm an image only if its file was uploaded | NL-8 | Factory |
 | [NL-17](NL-17.md) | Keep the note text when an update leaves it out | – | Factory |
 | [NL-18](NL-18.md) | Do not overwrite a note that changed in the meantime | NL-8 | Factory |
+| [NL-19](NL-19.md) | Clean up leftover image files | NL-8, NL-18 | Claude session |
 
-**Order:** NL-11, NL-2, NL-5, NL-13, NL-3, NL-4, then NL-6, NL-12 and the rest. NL-9 and NL-15 fit anywhere. NL-18, NL-17 and NL-16 come after NL-8, in that order, because they change the same code. NL-14 must be done before the API is reachable from the internet.
+**Order:** NL-11, NL-2, NL-5, NL-13, NL-3, NL-4, then NL-6, NL-12 and the rest. NL-9 and NL-15 fit anywhere. NL-18, NL-17, NL-16 and NL-19 come after NL-8, in that order, because they change the same code. NL-14 must be done before the API is reachable from the internet.
 
 ## Security in every ticket
 
