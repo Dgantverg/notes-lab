@@ -24,7 +24,7 @@ cd api && npm install && npm run dev   # terminal 2: API on :3001
 cd web && npm install && npm run dev   # terminal 3: Nuxt on :3000
 ```
 
-Open http://localhost:3000 and create an account. `cd api && npm test` runs the API tests (no AWS needed).
+Open http://localhost:3000 and create an account. LocalStack loses all data when it stops; `npm run demo-data` in `mcp/` recreates a demo account with example notes (see [mcp/README.md](mcp/README.md)). `cd api && npm test` runs the API tests (no AWS needed).
 
 ## What each part teaches
 

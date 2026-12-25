@@ -14,14 +14,17 @@ Claude Code --stdio--> mcp/ --HTTP + login--> api/ --> DynamoDB
 
 ## Set up
 
-Start LocalStack and the API first (see the [main README](../README.md)), then register a test account on the website.
+Start LocalStack and the API first (see the [main README](../README.md)).
 
 ```bash
 cd mcp
 npm install
 npm run build
-cp .env.example .env    # then fill in the test account's email and password
+cp .env.example .env    # then choose an email and password for a test account
+npm run demo-data       # creates the account and a few example notes
 ```
+
+LocalStack loses all data whenever it stops. Run `npm run demo-data` again after a restart: it adds only what is missing, never changes or deletes a note, and works only with an API on this computer. You can also register the account on the website instead.
 
 Register the server in Claude Code, from the repository root:
 
@@ -33,10 +36,10 @@ Run `npm run build` again after changing the code, then reconnect with `/mcp`.
 
 ## Demo
 
-1. Create a few notes on the website, one of them about a trip.
+1. Run `npm run demo-data`. Two of the example notes are about trips.
 2. Start Claude Code in the repository and ask: "Find my notes about the trip and summarise them."
 3. Claude calls `search_notes`, then `get_note`.
-4. Ask: "Save a note with a packing list for the trip." Claude asks for your permission, then calls `create_note`.
+4. Ask: "Save a note with a packing list for the trip to Rome." In manual mode, Claude Code asks for your permission before it calls `create_note`. In auto mode it can save without asking.
 
 To call the tools without an AI, use the MCP Inspector (it needs a recent Node version). From `mcp/`:
 
