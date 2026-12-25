@@ -10,6 +10,7 @@ export interface Note {
   body: string;
   imageKey?: string;
   imageStatus: ImageStatus;
+  pendingImageKey?: string; // replacement upload waiting for confirm/fail; imageKey stays visible until then
   createdAt: string; // ISO 8601
 }
 
