@@ -140,4 +140,110 @@ describe("notes API", () => {
     expect((await client.patch("/api/notes/private").send({ title: "stolen" })).status).toBe(404);
     expect((await client.delete("/api/notes/private")).status).toBe(404);
   });
+
+  const readyNote = (extra: Partial<Note> = {}): Note => ({
+    id: "1", userId: "user-1", title: "t", body: "", imageKey: "images/1.png", imageStatus: "ready", createdAt: "2026-01-01T00:00:00.000Z", ...extra,
+  });
+
+  it("keeps the old image until a same-type replacement is confirmed, then deletes only the old key", async () => {
+    await notes.put(readyNote());
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.uploadUrl).not.toBe("https://s3.test/upload/images/1.png");
+    expect(replaced.body.uploadUrl).toMatch(/images\/1-[0-9a-f-]+\.png$/);
+    expect(replaced.body.note).not.toHaveProperty("pendingImageKey");
+    const newKey = replaced.body.uploadUrl.replace("https://s3.test/upload/", "");
+
+    const listed = await client.get("/api/notes");
+    expect(listed.body[0].imageStatus).toBe("ready");
+    expect(listed.body[0].imageUrl).toBe("https://s3.test/download/images/1.png");
+    expect(images.removed).toEqual([]);
+
+    const confirmed = await client.post("/api/notes/1/image/confirm");
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.note.imageStatus).toBe("ready");
+    expect(confirmed.body.note.imageUrl).toBe(`https://s3.test/download/${newKey}`);
+    expect(confirmed.body.note).not.toHaveProperty("pendingImageKey");
+    expect(images.removed).toEqual(["images/1.png"]);
+    expect(notes.items.get("1")?.imageKey).toBe(newKey);
+    expect(notes.items.get("1")?.pendingImageKey).toBeUndefined();
+  });
+
+  it("keeps the old image visible when a replacement upload fails and deletes only the pending key", async () => {
+    await notes.put(readyNote());
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/jpeg" });
+    const pendingKey = replaced.body.uploadUrl.replace("https://s3.test/upload/", "");
+    expect(pendingKey).toMatch(/^images\/1-[0-9a-f-]+\.jpg$/);
+
+    const failed = await client.post("/api/notes/1/image/fail");
+    expect(failed.status).toBe(200);
+    expect(failed.body.note.imageStatus).toBe("ready");
+    expect(failed.body.note.imageUrl).toBe("https://s3.test/download/images/1.png");
+    expect(images.removed).toEqual([pendingKey]);
+    expect(notes.items.get("1")?.imageKey).toBe("images/1.png");
+    expect(notes.items.get("1")?.pendingImageKey).toBeUndefined();
+  });
+
+  it("deletes an unconfirmed pending upload when the image is replaced again", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-abandoned.png" }));
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    expect(replaced.status).toBe(200);
+    expect(images.removed).toEqual(["images/1-abandoned.png"]);
+    expect(notes.items.get("1")?.imageKey).toBe("images/1.png");
+    expect(notes.items.get("1")?.pendingImageKey).not.toBe("images/1-abandoned.png");
+    expect(replaced.body.note.imageUrl).toBe("https://s3.test/download/images/1.png");
+  });
+
+  it("deletes the image and a pending replacement when a note is deleted", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-pending.png" }));
+    expect((await client.delete("/api/notes/1")).status).toBe(204);
+    expect(images.removed).toEqual(["images/1.png", "images/1-pending.png"]);
+    expect(notes.items.has("1")).toBe(false);
+  });
+
+  it("replaces the image of a stored note that has no imageStatus or pendingImageKey", async () => {
+    const legacy = { id: "1", userId: "user-1", title: "t", body: "", imageKey: "images/1.jpg", createdAt: "2026-01-01T00:00:00.000Z" } as unknown as Note;
+    await notes.put(legacy);
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/jpeg" });
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.note.imageStatus).toBe("ready");
+    expect(replaced.body.note.imageUrl).toBe("https://s3.test/download/images/1.jpg");
+    expect(images.removed).toEqual([]);
+    const newKey = replaced.body.uploadUrl.replace("https://s3.test/upload/", "");
+    expect(newKey).toMatch(/^images\/1-[0-9a-f-]+\.jpg$/);
+
+    const confirmed = await client.post("/api/notes/1/image/confirm");
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.note.imageUrl).toBe(`https://s3.test/download/${newKey}`);
+    expect(images.removed).toEqual(["images/1.jpg"]);
+  });
+
+  it("does not allow another user to replace, confirm or fail an image", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-pending.png" }));
+    const before = structuredClone(notes.items.get("1"));
+    await client.post("/api/auth/login").send({ email: "two@example.com", password: "password-two" });
+    expect((await client.patch("/api/notes/1").send({ imageContentType: "image/png" })).status).toBe(404);
+    expect((await client.post("/api/notes/1/image/confirm")).status).toBe(404);
+    expect((await client.post("/api/notes/1/image/fail")).status).toBe(404);
+    expect(images.removed).toEqual([]);
+    expect(notes.items.get("1")).toEqual(before);
+  });
+
+  it("deletes nothing from S3 when saving the note fails", async () => {
+    // The fake hands out stored objects by reference, so reset them before each call.
+    const reset = () => {
+      notes.items.set("1", readyNote({ pendingImageKey: "images/1-pending.png" }));
+      notes.items.set("2", { id: "2", userId: "user-1", title: "t", body: "", imageKey: "images/2.png", imageStatus: "failed", createdAt: "2026-01-01T00:00:00.000Z" });
+    };
+    notes.put = async () => { throw new Error("save failed"); };
+    reset();
+    expect((await client.patch("/api/notes/1").send({ imageContentType: "image/png" })).status).toBe(500);
+    reset();
+    expect((await client.post("/api/notes/1/image/confirm")).status).toBe(500);
+    reset();
+    expect((await client.post("/api/notes/1/image/fail")).status).toBe(500);
+    reset();
+    expect((await client.patch("/api/notes/2").send({ imageContentType: "image/jpeg" })).status).toBe(500);
+    expect(images.removed).toEqual([]);
+  });
 });

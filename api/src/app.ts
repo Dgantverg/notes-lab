@@ -112,23 +112,68 @@ class NotesService {
     return note;
   }
 
+  // Same fallback as toDto: legacy items without imageStatus count as visible.
+  private hasVisibleImage(note: Note) {
+    return Boolean(note.imageKey) && (note.imageStatus ?? "ready") === "ready";
+  }
+
+  // Only called after the note is saved: an S3 error can leave an orphan, never a note pointing at a deleted object.
+  private async removeImagesQuietly(keys: (string | undefined)[]) {
+    for (const key of keys) {
+      if (!key) continue;
+      try {
+        await this.images.remove(key);
+      } catch {
+        // best effort
+      }
+    }
+  }
+
   async update(userId: string, id: string, input: unknown) {
     const note = await this.ownedNote(id, userId);
     const { title, body, imageContentType } = parse(createNoteSchema.partial(), input);
     if (title !== undefined) note.title = title;
     if (body !== undefined) note.body = body;
+    const obsoleteKeys: (string | undefined)[] = [];
+    let uploadKey: string | undefined;
     if (imageContentType !== undefined) {
-      if (note.imageKey) await this.images.remove(note.imageKey);
-      note.imageKey = `images/${id}.${EXTENSIONS[imageContentType]}`;
-      note.imageStatus = "pending";
+      if (this.hasVisibleImage(note)) {
+        // Keep imageKey and imageStatus untouched; upload to a fresh key so the old object is never overwritten.
+        obsoleteKeys.push(note.pendingImageKey);
+        note.pendingImageKey = `images/${id}-${randomUUID()}.${EXTENSIONS[imageContentType]}`;
+        uploadKey = note.pendingImageKey;
+      } else {
+        const newKey = `images/${id}.${EXTENSIONS[imageContentType]}`;
+        if (note.imageKey !== newKey) obsoleteKeys.push(note.imageKey);
+        note.imageKey = newKey;
+        note.imageStatus = "pending";
+        uploadKey = note.imageKey;
+      }
     }
     await this.notes.put(note);
-    const uploadUrl = note.imageKey && imageContentType ? await this.images.uploadUrl(note.imageKey, imageContentType) : undefined;
+    await this.removeImagesQuietly(obsoleteKeys);
+    const uploadUrl = uploadKey && imageContentType ? await this.images.uploadUrl(uploadKey, imageContentType) : undefined;
     return { note: await this.toDto(note), uploadUrl };
   }
 
   async confirm(userId: string, id: string, status: "ready" | "failed") {
     const note = await this.ownedNote(id, userId);
+    if (note.pendingImageKey) {
+      const pendingKey = note.pendingImageKey;
+      if (status === "ready") {
+        const oldKey = note.imageKey;
+        note.imageKey = pendingKey;
+        note.pendingImageKey = undefined;
+        note.imageStatus = "ready";
+        await this.notes.put(note);
+        if (oldKey && oldKey !== note.imageKey) await this.removeImagesQuietly([oldKey]);
+      } else {
+        note.pendingImageKey = undefined;
+        await this.notes.put(note);
+        await this.removeImagesQuietly([pendingKey]);
+      }
+      return { note: await this.toDto(note) };
+    }
     if (!note.imageKey || note.imageStatus !== "pending") throw new ConflictException("Note has no pending image upload");
     note.imageStatus = status;
     await this.notes.put(note);
@@ -137,8 +182,8 @@ class NotesService {
 
   async remove(userId: string, id: string) {
     const note = await this.ownedNote(id, userId);
-    if (note.imageKey) await this.images.remove(note.imageKey);
     await this.notes.remove(id);
+    await this.removeImagesQuietly([note.imageKey, note.pendingImageKey]);
   }
 }
 
