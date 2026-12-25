@@ -17,7 +17,7 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 | [NL-11](NL-11.md) | Read notes through an MCP server | – | Claude session |
 | [NL-12](NL-12.md) | Add notes through the MCP server | NL-6, NL-11 | Factory |
 | [NL-13](NL-13.md) | Add the security step to the factory | NL-2 | Claude session |
-| [NL-14](NL-14.md) | Protect login and registration | – | Claude session |
+| [NL-14](NL-14.md) | Protect login and registration | – | Factory |
 | [NL-15](NL-15.md) | Upgrade the website to Nuxt 4 | – | Claude session |
 | [NL-16](NL-16.md) | Confirm an image only if its file was uploaded | NL-8 | Factory |
 | [NL-17](NL-17.md) | Keep the note text when an update leaves it out | – | Factory |

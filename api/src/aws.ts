@@ -18,10 +18,10 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { CleanupStorage, NoteFiles, StoredFile } from "./cleanup.js";
 import { config } from "./config.js";
-import { noteCondition } from "./conditions.js";
+import { newUserCondition, noteCondition } from "./conditions.js";
 import { isMissingObject, s3Warning } from "./s3-errors.js";
 import { thumbnailKey } from "./thumbnails.js";
-import { VersionConflictError, type ImageStorage, type ImageType, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
+import { EmailTakenError, VersionConflictError, type ImageStorage, type ImageType, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
 
 // LocalStack accepts any credentials; real AWS uses the default provider chain
 // (env vars, shared config, or the IAM role of the ECS task / Lambda).
@@ -96,7 +96,12 @@ export class DynamoUserStore implements UserStore {
   }
 
   async put(user: User): Promise<void> {
-    await this.doc.send(new PutCommand({ TableName: config.usersTableName, Item: user }));
+    try {
+      await this.doc.send(new PutCommand({ TableName: config.usersTableName, Item: user, ...newUserCondition() }));
+    } catch (error) {
+      if ((error as { name?: unknown } | null)?.name === "ConditionalCheckFailedException") throw new EmailTakenError();
+      throw error;
+    }
   }
 }
 

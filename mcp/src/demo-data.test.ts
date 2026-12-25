@@ -95,6 +95,18 @@ describe("addDemoData", () => {
     }
     expect(lines).toEqual([]);
   });
+
+  it("reports too many registration attempts readably without login data", async () => {
+    fake.registerStatus = 429;
+    const error = await run().catch((reason: Error) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("The notes API refused to create the account after too many attempts. Try again later.");
+    expect(String(error)).not.toContain("LocalStack");
+    for (const secret of [EMAIL, PASSWORD, TOKEN]) expect(String(error)).not.toContain(secret);
+    expect(fake.requests).toEqual(["POST /api/auth/register"]);
+    expect(fake.notes).toEqual([]);
+    expect(lines).toEqual([]);
+  });
 });
 
 describe("isLocalApiUrl", () => {

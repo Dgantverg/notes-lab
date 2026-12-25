@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { INestApplication } from "@nestjs/common";
 import { createApp } from "./app.js";
 import { thumbnailKey } from "./thumbnails.js";
-import { VersionConflictError, type ImageStorage, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
+import { EmailTakenError, VersionConflictError, type ImageStorage, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
 
 // In-memory fakes: tests need neither AWS nor LocalStack.
 // Like DynamoDB, the notes fake hands out copies and checks the same condition as noteCondition().
@@ -57,10 +57,14 @@ class FakeImages implements ImageStorage {
     return !this.missing.has(key);
   }
 }
+// Like newUserCondition(): creating a user with an existing email fails.
 class MemoryUsers implements UserStore {
   items = new Map<string, User>();
   async getByEmail(email: string) { return this.items.get(email); }
-  async put(user: User) { this.items.set(user.email, user); }
+  async put(user: User) {
+    if (this.items.has(user.email)) throw new EmailTakenError();
+    this.items.set(user.email, user);
+  }
 }
 
 describe("notes API", () => {
@@ -740,5 +744,256 @@ describe("notes API", () => {
       ["Could not delete images/1.png: SlowDown, status 503"],
       ["Could not delete thumbnails/1-pending.jpg: SlowDown, status 503"],
     ]);
+  });
+});
+
+describe("login protection", () => {
+  let users: MemoryUsers;
+  let app: INestApplication;
+  // The limits read this clock, so no test waits or measures time.
+  let clock: number;
+  const tooMany = (seconds: number) => `Too many attempts. Try again in ${seconds} seconds.`;
+
+  const build = async (trustProxyHops?: number) => {
+    app = await createApp({
+      notes: new MemoryNotes(), images: new FakeImages(), users, corsOrigin: "http://localhost:3000", jwtSecret: "test-secret",
+      trustProxyHops, now: () => clock,
+    });
+  };
+
+  beforeEach(async () => {
+    clock = 1_000_000;
+    users = new MemoryUsers();
+    await users.put({ id: "user-1", email: "one@example.com", passwordHash: await argon2.hash("password-one") });
+    await build();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await app.close();
+  });
+
+  const post = (path: "login" | "register", email: string, password = "wrong-password", forwardedFor?: string) => {
+    const req = request(app.getHttpServer()).post(`/api/auth/${path}`);
+    if (forwardedFor) req.set("X-Forwarded-For", forwardedFor);
+    return req.send({ email, password });
+  };
+  const login = (email: string, password?: string, forwardedFor?: string) => post("login", email, password, forwardedFor);
+  const parallel = (count: number, attempt: (i: number) => ReturnType<typeof post>) => Promise.all(Array.from({ length: count }, (_, i) => attempt(i)));
+  const statuses = (responses: { status: number }[]) => responses.map(({ status }) => status);
+  const setCookie = (res: { headers: Record<string, unknown> }) => ([] as string[]).concat((res.headers["set-cookie"] as string[] | undefined) ?? []);
+
+  it("answers 429 with Retry-After after 5 attempts for one account, shared by login and registration", async () => {
+    expect((await post("register", "new@example.com", "password-new")).status).toBe(201);
+    expect((await post("register", "new@example.com", "password-other")).status).toBe(401);
+    for (let i = 0; i < 3; i++) expect((await login("new@example.com")).status).toBe(401);
+
+    clock += 15_000;
+    for (const path of ["login", "register"] as const) {
+      const blocked = await post(path, "NEW@Example.com", "password-new");
+      expect(blocked.status).toBe(429);
+      expect(blocked.headers["retry-after"]).toBe("45");
+      expect(blocked.body.message).toBe(tooMany(45));
+      expect(setCookie(blocked)).toEqual([]);
+    }
+    // Another account from the same address is not affected.
+    expect((await login("one@example.com", "password-one")).status).toBe(201);
+  });
+
+  it("answers 429 after 20 attempts from one address across different emails", async () => {
+    expect(statuses(await parallel(20, (i) => login(`user${i}@example.com`)))).toEqual(Array(20).fill(401));
+
+    const blocked = await login("one@example.com", "password-one");
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers["retry-after"]).toBe("60");
+    expect(blocked.body.message).toBe(tooMany(60));
+    const register = await post("register", "fresh@example.com", "password-fresh");
+    expect(register.status).toBe(429);
+    expect(users.items.has("fresh@example.com")).toBe(false);
+  });
+
+  it("gives the same 429 answer for a known and an unknown email", async () => {
+    for (const email of ["one@example.com", "nobody@example.com"]) {
+      for (let i = 0; i < 5; i++) expect((await login(email)).status).toBe(401);
+    }
+    const known = await login("one@example.com");
+    const unknown = await login("nobody@example.com");
+    for (const res of [known, unknown]) {
+      expect(res.status).toBe(429);
+      expect(res.headers["retry-after"]).toBe("60");
+    }
+    expect(known.body).toEqual(unknown.body);
+    expect(known.body.message).toBe(tooMany(60));
+  });
+
+  it("refuses a correct password while blocked and accepts it after the window", async () => {
+    for (let i = 0; i < 5; i++) expect((await login("one@example.com")).status).toBe(401);
+    const blocked = await login("one@example.com", "password-one");
+    expect(blocked.status).toBe(429);
+    expect(setCookie(blocked)).toEqual([]);
+
+    clock += 59_000;
+    const stillBlocked = await login("one@example.com", "password-one");
+    expect(stillBlocked.status).toBe(429);
+    expect(stillBlocked.headers["retry-after"]).toBe("1");
+
+    clock += 1_000;
+    const accepted = await login("one@example.com", "password-one");
+    expect(accepted.status).toBe(201);
+    expect(setCookie(accepted)[0]).toMatch(/^notes_access_token=.+; HttpOnly/);
+  });
+
+  it("lets exactly 5 of 10 parallel attempts reach the password check", async () => {
+    const verify = vi.spyOn(argon2, "verify");
+    const responses = await parallel(10, () => login("one@example.com"));
+    expect(statuses(responses).sort((a, b) => a - b)).toEqual([...Array(5).fill(401), ...Array(5).fill(429)]);
+    expect(verify).toHaveBeenCalledTimes(5);
+  });
+
+  it("clears the account counter after a successful login but not the address counter", async () => {
+    for (let i = 0; i < 4; i++) expect((await login("one@example.com")).status).toBe(401);
+    expect((await login("one@example.com", "password-one")).status).toBe(201);
+    // The account starts again: 5 more attempts are allowed, the 6th is blocked.
+    for (let i = 0; i < 5; i++) expect((await login("one@example.com")).status).toBe(401);
+    expect((await login("one@example.com")).status).toBe(429);
+
+    // The address counter kept all 11 attempts: 9 more reach the limit of 20.
+    expect(statuses(await parallel(9, (i) => login(`other${i}@example.com`)))).toEqual(Array(9).fill(401));
+    expect((await login("last@example.com")).status).toBe(429);
+  });
+
+  it("does not count attempts with invalid input or an email longer than 254 characters", async () => {
+    const longest = `${"a".repeat(242)}@example.com`;
+    const tooLong = `${"a".repeat(243)}@example.com`;
+    expect(longest).toHaveLength(254);
+    expect(tooLong).toHaveLength(255);
+
+    // More than the address limit of 20, so any counted attempt would show.
+    for (let i = 0; i < 12; i++) {
+      expect((await post(i % 2 ? "login" : "register", tooLong, "password-long")).status).toBe(400);
+      expect((await login("one@example.com", "short")).status).toBe(400);
+    }
+    expect((await request(app.getHttpServer()).post("/api/auth/login").send({ email: "not-an-email", password: "password-one" })).status).toBe(400);
+    expect(users.items.has(tooLong)).toBe(false);
+
+    expect((await login(longest)).status).toBe(401);
+    for (let i = 0; i < 5; i++) expect((await login("one@example.com")).status).toBe(401);
+    expect((await login("one@example.com")).status).toBe(429);
+  });
+
+  it("checks an unknown email with exactly one Argon2 verify against a dummy hash with the same settings", async () => {
+    expect((await post("register", "new@example.com", "password-new")).status).toBe(201);
+    const registered = users.items.get("new@example.com")!.passwordHash;
+    const verify = vi.spyOn(argon2, "verify");
+
+    const unknown = await login("nobody@example.com", "password-new");
+    expect(unknown.status).toBe(401);
+    expect(verify).toHaveBeenCalledTimes(1);
+    const dummy = verify.mock.calls[0]![0];
+    // $argon2id$v=19$m=…,t=…,p=…$: the algorithm, version and cost must match those of a real account.
+    const settings = (hash: string) => hash.split("$").slice(0, 4).join("$");
+    expect(dummy).not.toBe(registered);
+    expect(settings(dummy)).toBe(settings(registered));
+    expect(settings(dummy)).toMatch(/^\$argon2id\$v=\d+\$m=\d+,t=\d+,p=\d+$/);
+
+    verify.mockClear();
+    const known = await login("new@example.com", "wrong-password");
+    expect(known.status).toBe(401);
+    expect(known.body).toEqual(unknown.body);
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(verify.mock.calls[0]![0]).toBe(registered);
+  });
+
+  it("creates only one account for two simultaneous registrations with the same email", async () => {
+    const [a, b] = await Promise.all([
+      post("register", "race@example.com", "password-aaa"),
+      post("register", "race@example.com", "password-bbb"),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([201, 401]);
+    const [winner, loser, winnerPassword] = a.status === 201 ? [a, b, "password-aaa"] : [b, a, "password-bbb"];
+    expect(loser.body.message).toBe("Unable to create account");
+
+    expect(users.items.size).toBe(2);
+    const stored = users.items.get("race@example.com")!;
+    expect(winner.body.user).toEqual({ id: stored.id, email: "race@example.com" });
+    expect(await argon2.verify(stored.passwordHash, winnerPassword)).toBe(true);
+    expect((await login("race@example.com", winnerPassword)).status).toBe(201);
+  });
+
+  it("answers 401 Unable to create account for an existing email and keeps the stored password", async () => {
+    const before = users.items.get("one@example.com")!;
+    const res = await post("register", "One@Example.com", "password-new");
+    expect(res.status).toBe(401);
+    expect(res.body.message).toBe("Unable to create account");
+
+    expect(users.items.get("one@example.com")).toBe(before);
+    expect((await login("one@example.com", "password-new")).status).toBe(401);
+    expect((await login("one@example.com", "password-one")).status).toBe(201);
+  });
+
+  it("ignores a forged X-Forwarded-For with 0 hops", async () => {
+    const attempts = await parallel(20, (i) => login(`user${i}@example.com`, undefined, `198.51.100.${i}`));
+    expect(statuses(attempts)).toEqual(Array(20).fill(401));
+    expect((await login("one@example.com", "password-one", "198.51.100.200")).status).toBe(429);
+  });
+
+  it("trusts only the last X-Forwarded-For entry with 1 hop", async () => {
+    await app.close();
+    await build(1);
+    // The first entries are written by the client and change every time; the proxy appends the real address.
+    const attempts = await parallel(20, (i) => login(`user${i}@example.com`, undefined, `198.51.100.${i}, 203.0.113.7`));
+    expect(statuses(attempts)).toEqual(Array(20).fill(401));
+    expect((await login("one@example.com", "password-one", "198.51.100.250, 203.0.113.7")).status).toBe(429);
+    expect((await login("one@example.com", "password-one", "203.0.113.7, 203.0.113.8")).status).toBe(201);
+  });
+
+  it("exposes Retry-After to the website through CORS", async () => {
+    const health = await request(app.getHttpServer()).get("/health").set("Origin", "http://localhost:3000");
+    expect(health.headers["access-control-expose-headers"]).toBe("Retry-After");
+
+    for (let i = 0; i < 5; i++) await login("one@example.com");
+    const blocked = await request(app.getHttpServer())
+      .post("/api/auth/login")
+      .set("Origin", "http://localhost:3000")
+      .send({ email: "one@example.com", password: "password-one" });
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers["access-control-expose-headers"]).toBe("Retry-After");
+    expect(blocked.headers["access-control-allow-origin"]).toBe("http://localhost:3000");
+  });
+
+  it("logs out with 204 and clears the cookie with the same attributes", async () => {
+    // The same attributes as the login cookie, without its value and with Max-Age=0.
+    const attributes = (cookie: string) => cookie.split("; ").slice(1).filter((part) => !part.startsWith("Max-Age="));
+    const agent = request.agent(app.getHttpServer());
+    const loggedIn = await agent.post("/api/auth/login").send({ email: "one@example.com", password: "password-one" });
+    expect(loggedIn.status).toBe(201);
+    const loginCookie = setCookie(loggedIn)[0]!;
+    expect((await agent.get("/api/auth/me")).status).toBe(200);
+
+    const loggedOut = await agent.post("/api/auth/logout");
+    expect(loggedOut.status).toBe(204);
+    const cleared = setCookie(loggedOut);
+    expect(cleared).toEqual(["notes_access_token=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax"]);
+    expect(attributes(cleared[0]!)).toEqual(attributes(loginCookie));
+    expect((await agent.get("/api/auth/me")).status).toBe(401);
+
+    // In production both cookies are Secure.
+    vi.stubEnv("NODE_ENV", "production");
+    const secureLogin = setCookie(await login("one@example.com", "password-one"))[0]!;
+    const token = /^notes_access_token=([^;]+)/.exec(secureLogin)![1];
+    const secureLogout = await request(app.getHttpServer()).post("/api/auth/logout").set("Authorization", `Bearer ${token}`);
+    expect(secureLogout.status).toBe(204);
+    expect(setCookie(secureLogout)).toEqual(["notes_access_token=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax; Secure"]);
+    expect(attributes(setCookie(secureLogout)[0]!)).toEqual(attributes(secureLogin));
+  });
+
+  it("answers 401 to a logout without a login", async () => {
+    const anonymous = await request(app.getHttpServer()).post("/api/auth/logout");
+    expect(anonymous.status).toBe(401);
+    expect(setCookie(anonymous)).toEqual([]);
+    const tampered = await request(app.getHttpServer()).post("/api/auth/logout").set("Authorization", "Bearer tampered");
+    expect(tampered.status).toBe(401);
+    expect(setCookie(tampered)).toEqual([]);
   });
 });

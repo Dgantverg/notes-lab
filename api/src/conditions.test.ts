@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { noteCondition } from "./conditions.js";
+import { newUserCondition, noteCondition } from "./conditions.js";
+
+describe("newUserCondition", () => {
+  it("creates a user only if the email does not exist, without expression values", () => {
+    const condition = newUserCondition();
+    expect(condition).toEqual({
+      ConditionExpression: "attribute_not_exists(#email)",
+      ExpressionAttributeNames: { "#email": "email" },
+    });
+    expect(condition).not.toHaveProperty("ExpressionAttributeValues");
+  });
+});
 
 describe("noteCondition", () => {
   it("requires the read version, the owner and an existing item", () => {

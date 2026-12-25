@@ -1,11 +1,23 @@
 import argon2 from "argon2";
 import { jwtVerify, SignJWT } from "jose";
 import { Injectable, UnauthorizedException } from "@nestjs/common";
-import { randomUUID } from "node:crypto";
-import type { User, UserStore } from "./types.js";
+import { randomBytes, randomUUID } from "node:crypto";
+import { EmailTakenError, type User, type UserStore } from "./types.js";
 
 const ACCESS_TOKEN_TTL = "15m";
 const COOKIE_NAME = "notes_access_token";
+// The library defaults, made explicit: registration and the dummy hash must use the same settings.
+const HASH_OPTIONS = { type: argon2.argon2id } as const;
+
+export function normalizeEmail(email: string) {
+  return email.trim().toLowerCase();
+}
+
+// Login and logout build the cookie here, so logout clears it with the same attributes.
+export function sessionCookie(token: string, maxAge: number) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `${COOKIE_NAME}=${token}; HttpOnly; Path=/; Max-Age=${maxAge}; SameSite=Lax${secure}`;
+}
 
 export interface AuthenticatedUser {
   id: string;
@@ -18,19 +30,30 @@ function secretBytes(secret: string) {
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly users: UserStore, private readonly jwtSecret: string) {}
+  // Made at startup. An unknown email is checked against it, so it costs the same Argon2 check as a known one.
+  private readonly dummyHash: Promise<string>;
 
+  constructor(private readonly users: UserStore, private readonly jwtSecret: string) {
+    this.dummyHash = argon2.hash(randomBytes(32).toString("hex"), HASH_OPTIONS);
+  }
+
+  // Always hashes once; the store's condition decides whether the email is taken (no check-then-write race).
   async register(email: string, password: string): Promise<AuthenticatedUser> {
-    const normalizedEmail = email.trim().toLowerCase();
-    if (await this.users.getByEmail(normalizedEmail)) throw new UnauthorizedException("Unable to create account");
-    const user: User = { id: randomUUID(), email: normalizedEmail, passwordHash: await argon2.hash(password) };
-    await this.users.put(user);
+    const user: User = { id: randomUUID(), email: normalizeEmail(email), passwordHash: await argon2.hash(password, HASH_OPTIONS) };
+    try {
+      await this.users.put(user);
+    } catch (error) {
+      // mcp/src/api.ts relies on this status and message for an existing account.
+      if (error instanceof EmailTakenError) throw new UnauthorizedException("Unable to create account");
+      throw error;
+    }
     return { id: user.id, email: user.email };
   }
 
   async login(email: string, password: string) {
-    const user = await this.users.getByEmail(email.trim().toLowerCase());
-    if (!user || !(await argon2.verify(user.passwordHash, password))) throw new UnauthorizedException("Invalid email or password");
+    const user = await this.users.getByEmail(normalizeEmail(email));
+    const valid = await argon2.verify(user?.passwordHash ?? (await this.dummyHash), password);
+    if (!user || !valid) throw new UnauthorizedException("Invalid email or password");
     return { id: user.id, email: user.email };
   }
 
