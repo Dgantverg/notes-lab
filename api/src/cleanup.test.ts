@@ -85,10 +85,22 @@ describe("runCleanup", () => {
     expect(lines).toEqual(Array(2).fill("Stopped, nothing was deleted. Could not read all files and notes: AccessDenied, status 403"));
   });
 
-  it("deletes nothing if there are files but no notes", async () => {
-    storage.notes = [];
-    expect(await run(true)).toBe(false);
+  it("deletes nothing if no note uses any of the files, as with a wrong table", async () => {
+    for (const notes of [[], [{}, {}], [{ imageKey: "images/other.png" }]]) {
+      storage.notes = notes;
+      lines = [];
+      expect(await run(true)).toBe(false);
+      expect(storage.removed).toEqual([]);
+      expect(lines.at(-1)).toBe("Stopped, nothing was deleted. No note uses any of the files: check TABLE_NAME and BUCKET_NAME.");
+    }
+  });
+
+  it("still lists the files if no note uses any of them, with a warning", async () => {
+    storage.notes = [{}];
+    expect(await run(false)).toBe(true);
     expect(storage.removed).toEqual([]);
+    expect(lines).toContain("Would delete images/left.png");
+    expect(lines.at(-1)).toBe("Nothing was deleted, and --delete would refuse to. No note uses any of the files: check TABLE_NAME and BUCKET_NAME.");
   });
 
   it("logs a failed deletion without links and deletes the rest", async () => {

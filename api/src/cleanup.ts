@@ -17,15 +17,22 @@ export interface CleanupStorage {
 
 // Upload links are valid for 5 minutes, so a file this old is not a running upload.
 const MIN_AGE_MS = 24 * 60 * 60 * 1000;
+const NONE_IN_USE = "No note uses any of the files: check TABLE_NAME and BUCKET_NAME.";
 
-// Files in images/ and thumbnails/ that no note names. When in doubt, a file is kept.
-export function findLeftovers(files: StoredFile[], notes: NoteFiles[], now: Date): string[] {
+// The files that notes name as image or pending image, and their thumbnails.
+function filesInUse(notes: NoteFiles[]): Set<string> {
   const used = new Set<string>();
   for (const { imageKey, pendingImageKey } of notes) {
     for (const key of [imageKey, pendingImageKey]) {
       if (key) used.add(key).add(thumbnailKey(key));
     }
   }
+  return used;
+}
+
+// Files in images/ and thumbnails/ that no note names. When in doubt, a file is kept.
+export function findLeftovers(files: StoredFile[], notes: NoteFiles[], now: Date): string[] {
+  const used = filesInUse(notes);
   return files
     .filter(({ key }) => /^(images|thumbnails)\/./.test(key) && !used.has(key))
     .filter(({ lastModified }) => lastModified !== undefined && now.getTime() - lastModified.getTime() >= MIN_AGE_MS)
@@ -57,8 +64,11 @@ export async function runCleanup(
 
   const leftovers = findLeftovers(files, notes, now);
   log(`${files.length} files, ${notes.length} notes, ${leftovers.length} leftover files older than one day.`);
-  if (leftovers.length > 0 && notes.length === 0) {
-    log("Stopped, nothing was deleted. There are files but no notes: check TABLE_NAME and BUCKET_NAME.");
+  // With a wrong table or bucket, every file looks unused.
+  const used = filesInUse(notes);
+  const noneInUse = leftovers.length > 0 && !files.some(({ key }) => used.has(key));
+  if (noneInUse && deleteFiles) {
+    log(`Stopped, nothing was deleted. ${NONE_IN_USE}`);
     return false;
   }
 
@@ -76,6 +86,7 @@ export async function runCleanup(
       log(`Could not delete ${key}: ${describeError(error)}`);
     }
   }
-  if (!deleteFiles && leftovers.length > 0) log("Nothing was deleted. Run again with --delete to delete these files.");
+  if (noneInUse) log(`Nothing was deleted, and --delete would refuse to. ${NONE_IN_USE}`);
+  else if (!deleteFiles && leftovers.length > 0) log("Nothing was deleted. Run again with --delete to delete these files.");
   return failed === 0;
 }

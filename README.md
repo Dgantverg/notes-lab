@@ -78,12 +78,12 @@ npm run cleanup               # only lists the files
 npm run cleanup -- --delete   # deletes them
 ```
 
-It uses the bucket and table from `api/.env` and prints their names first. It keeps every image and pending image that a note names, their thumbnails, and all files younger than one day. It deletes nothing if it cannot read all files and notes, or if there are no notes at all.
+It uses the bucket and table from `api/.env` and prints their names first. It keeps every image and pending image that a note names, their thumbnails, and all files younger than one day. It deletes nothing if it cannot read all files and notes, or if no note uses any of the files, because that can mean a wrong table or bucket.
 
 On AWS, run `node dist/cleanup-cli.js` with its own role, not the API's:
 
 - `dynamodb:Scan` on the table
-- `s3:ListBucket` on `arn:aws:s3:::<bucket>`, limited by the condition `s3:prefix` to `images/*` and `thumbnails/*`
+- `s3:ListBucket` on `arn:aws:s3:::<bucket>`, limited to the prefixes `images/*` and `thumbnails/*` (condition `StringLike` on `s3:prefix`)
 - `s3:DeleteObject` on `arn:aws:s3:::<bucket>/images/*` and `thumbnails/*`
 
 The shared configuration also requires `JWT_SECRET`, although the cleanup does not use it. Give it a random value of its own, not the API's secret.
