@@ -4,19 +4,28 @@ import { SignJWT } from "jose";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { INestApplication } from "@nestjs/common";
 import { createApp } from "./app.js";
-import type { ImageStorage, Note, NoteStore, User, UserStore } from "./types.js";
+import { VersionConflictError, type ImageStorage, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
 
 // In-memory fakes: tests need neither AWS nor LocalStack.
+// Like DynamoDB, the notes fake hands out copies and checks the same condition as noteCondition().
 class MemoryNotes implements NoteStore {
   items = new Map<string, Note>();
-  async put(n: Note) { this.items.set(n.id, n); }
-  async get(id: string) { return this.items.get(id); }
+  private check(id: string, condition?: WriteCondition) {
+    if (!condition) return;
+    const stored = this.items.get(id);
+    if (!stored || stored.userId !== condition.userId || stored.version !== condition.expectedVersion) {
+      throw new VersionConflictError();
+    }
+  }
+  async put(n: Note, condition?: WriteCondition) { this.check(n.id, condition); this.items.set(n.id, structuredClone(n)); }
+  async get(id: string) { const n = this.items.get(id); return n && structuredClone(n); }
   async list(userId: string) {
     return [...this.items.values()]
       .filter((note) => note.userId === userId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((note) => structuredClone(note));
   }
-  async remove(id: string) { this.items.delete(id); }
+  async remove(id: string, condition?: WriteCondition) { this.check(id, condition); this.items.delete(id); }
 }
 class FakeImages implements ImageStorage {
   removed: string[] = [];
@@ -230,7 +239,7 @@ describe("notes API", () => {
   });
 
   it("deletes nothing from S3 when saving the note fails", async () => {
-    // The fake hands out stored objects by reference, so reset them before each call.
+    // Start every call from the same stored notes.
     const reset = () => {
       notes.items.set("1", readyNote({ pendingImageKey: "images/1-pending.png" }));
       notes.items.set("2", { id: "2", userId: "user-1", title: "t", body: "", imageKey: "images/2.png", imageStatus: "failed", createdAt: "2026-01-01T00:00:00.000Z" });
@@ -245,5 +254,190 @@ describe("notes API", () => {
     reset();
     expect((await client.patch("/api/notes/2").send({ imageContentType: "image/jpeg" })).status).toBe(500);
     expect(images.removed).toEqual([]);
+  });
+
+  // Snapshots note `id` now. Calling the returned function makes the next get of `id` return that
+  // snapshot, which simulates a request that read the note before another request wrote it.
+  const staleRead = (id: string) => {
+    const snapshot = structuredClone(notes.items.get(id));
+    return () => {
+      const realGet = notes.get;
+      notes.get = async (key: string) => {
+        if (key !== id) return realGet.call(notes, key);
+        notes.get = realGet;
+        return structuredClone(snapshot);
+      };
+    };
+  };
+
+  it("returns 409 and deletes nothing when a replacement starts after a stale read while the previous one is confirmed", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-first.png", version: 1 }));
+    const replaceRead = staleRead("1");
+
+    const confirmed = await client.post("/api/notes/1/image/confirm");
+    expect(confirmed.status).toBe(200);
+    expect(images.removed).toEqual(["images/1.png"]);
+    const saved = structuredClone(notes.items.get("1"));
+    expect(saved).toEqual(readyNote({ imageKey: "images/1-first.png", version: 2 }));
+
+    replaceRead();
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    expect(replaced.status).toBe(409);
+    expect(replaced.body.uploadUrl).toBeUndefined();
+    expect(images.removed).toEqual(["images/1.png"]);
+    expect(notes.items.get("1")).toEqual(saved);
+  });
+
+  it("returns 409 and deletes nothing when a confirm runs on a stale read after the image was replaced again", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-first.png", version: 1 }));
+    const confirmRead = staleRead("1");
+
+    const replaced = await client.patch("/api/notes/1").send({ imageContentType: "image/png" });
+    expect(replaced.status).toBe(200);
+    expect(images.removed).toEqual(["images/1-first.png"]);
+    const saved = structuredClone(notes.items.get("1"));
+    expect(saved).toEqual(readyNote({ pendingImageKey: replaced.body.uploadKey, version: 2 }));
+
+    confirmRead();
+    const confirmed = await client.post("/api/notes/1/image/confirm");
+    expect(confirmed.status).toBe(409);
+    expect(images.removed).toEqual(["images/1-first.png"]);
+    expect(notes.items.get("1")).toEqual(saved);
+  });
+
+  it("keeps the first of two simultaneous text updates and answers the second with 409", async () => {
+    await notes.put(readyNote({ version: 1 }));
+    const secondRead = staleRead("1");
+
+    expect((await client.patch("/api/notes/1").send({ title: "first" })).status).toBe(200);
+    secondRead();
+    const second = await client.patch("/api/notes/1").send({ title: "second" });
+    expect(second.status).toBe(409);
+    expect(second.body.message).toBe("This note was changed by another request. Reload it and try again.");
+    expect(notes.items.get("1")).toEqual(readyNote({ title: "first", version: 2 }));
+    expect(images.removed).toEqual([]);
+  });
+
+  it("does not bring back a note deleted during an update or a confirm", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-pending.png", version: 1 }));
+    const updateRead = staleRead("1");
+    const confirmRead = staleRead("1");
+
+    expect((await client.delete("/api/notes/1")).status).toBe(204);
+    expect(images.removed).toEqual(["images/1.png", "images/1-pending.png"]);
+
+    updateRead();
+    expect((await client.patch("/api/notes/1").send({ title: "back", imageContentType: "image/png" })).status).toBe(409);
+    expect(notes.items.has("1")).toBe(false);
+
+    confirmRead();
+    expect((await client.post("/api/notes/1/image/confirm")).status).toBe(409);
+    expect(notes.items.has("1")).toBe(false);
+    expect(images.removed).toEqual(["images/1.png", "images/1-pending.png"]);
+  });
+
+  it("returns 409 for a delete based on a stale read and keeps the note and its files", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-pending.png", version: 1 }));
+    const deleteRead = staleRead("1");
+
+    expect((await client.post("/api/notes/1/image/confirm")).status).toBe(200);
+    expect(images.removed).toEqual(["images/1.png"]);
+    const saved = structuredClone(notes.items.get("1"));
+
+    deleteRead();
+    expect((await client.delete("/api/notes/1")).status).toBe(409);
+    expect(notes.items.get("1")).toEqual(saved);
+    expect(saved).toEqual(readyNote({ imageKey: "images/1-pending.png", version: 2 }));
+    expect(images.removed).toEqual(["images/1.png"]);
+  });
+
+  it("updates a note without a version, saves version 1, and rejects a second stale write to it", async () => {
+    const legacy: Note = { id: "1", userId: "user-1", title: "t", body: "", imageStatus: "none", createdAt: "2026-01-01T00:00:00.000Z" };
+    await notes.put(legacy);
+    const secondRead = staleRead("1");
+
+    expect((await client.patch("/api/notes/1").send({ title: "first" })).status).toBe(200);
+    expect(notes.items.get("1")).toEqual({ ...legacy, title: "first", version: 1 });
+
+    secondRead();
+    expect((await client.patch("/api/notes/1").send({ title: "second" })).status).toBe(409);
+    expect(notes.items.get("1")).toEqual({ ...legacy, title: "first", version: 1 });
+    expect(images.removed).toEqual([]);
+  });
+
+  it("never returns the version in create, update, confirm or list responses", async () => {
+    const created = await client.post("/api/notes").send({ title: "With image", imageContentType: "image/png" });
+    expect(created.status).toBe(201);
+    const id = created.body.note.id;
+    expect(created.body.uploadKey).toBe(`images/${id}.png`);
+    const updated = await client.patch(`/api/notes/${id}`).send({ title: "renamed" });
+    expect(updated.status).toBe(200);
+    expect(updated.body.uploadKey).toBeUndefined();
+    const confirmed = await client.post(`/api/notes/${id}/image/confirm`).send({ uploadKey: created.body.uploadKey });
+    expect(confirmed.status).toBe(200);
+    const listed = await client.get("/api/notes");
+    expect(listed.status).toBe(200);
+
+    expect(notes.items.get(id)?.version).toBe(3);
+    for (const body of [created.body, updated.body, confirmed.body]) {
+      expect(body).not.toHaveProperty("version");
+      expect(body.note).not.toHaveProperty("version");
+    }
+    expect(listed.body).toHaveLength(1);
+    expect(listed.body[0]).not.toHaveProperty("version");
+  });
+
+  it("answers 404, not 409, for another user's note", async () => {
+    await notes.put(readyNote({ pendingImageKey: "images/1-pending.png", version: 1 }));
+    const staleUpdate = staleRead("1");
+    const stored = notes.items.get("1")!;
+    stored.version = 2;
+    const before = structuredClone(stored);
+    await client.post("/api/auth/login").send({ email: "two@example.com", password: "password-two" });
+
+    staleUpdate();
+    expect((await client.patch("/api/notes/1").send({ title: "stolen" })).status).toBe(404);
+    expect((await client.post("/api/notes/1/image/confirm").send({ uploadKey: "images/1-other.png" })).status).toBe(404);
+    expect((await client.post("/api/notes/1/image/fail").send({ uploadKey: "images/1-other.png" })).status).toBe(404);
+    expect((await client.delete("/api/notes/1")).status).toBe(404);
+    expect(images.removed).toEqual([]);
+    expect(notes.items.get("1")).toEqual(before);
+  });
+
+  it("returns 409 and deletes nothing when fail or confirm names an upload that is no longer pending", async () => {
+    // Tab A creates a note with an image; tab B replaces the still pending upload with the same type.
+    const created = await client.post("/api/notes").send({ title: "t", imageContentType: "image/png" });
+    const id = created.body.note.id;
+    const keyA = created.body.uploadKey;
+    expect(keyA).toBe(`images/${id}.png`);
+    const replaced = await client.patch(`/api/notes/${id}`).send({ imageContentType: "image/png" });
+    expect(replaced.status).toBe(200);
+    const keyB = replaced.body.uploadKey;
+    expect(keyB).toMatch(new RegExp(`^images/${id}-[0-9a-f-]+\\.png$`));
+    expect(replaced.body.uploadUrl).toBe(`https://s3.test/upload/${keyB}`);
+    expect(images.removed).toEqual([keyA]);
+    const saved = structuredClone(notes.items.get(id));
+    expect(saved).toMatchObject({ imageKey: keyB, imageStatus: "pending", version: 2 });
+
+    const failA = await client.post(`/api/notes/${id}/image/fail`).send({ uploadKey: keyA });
+    expect(failA.status).toBe(409);
+    expect(failA.body.message).toBe("This upload is no longer pending.");
+    expect((await client.post(`/api/notes/${id}/image/confirm`).send({ uploadKey: keyA })).status).toBe(409);
+    expect((await client.post(`/api/notes/${id}/image/confirm`).send({ uploadKey: "x".repeat(201) })).status).toBe(400);
+    expect(notes.items.get(id)).toEqual(saved);
+    expect(images.removed).toEqual([keyA]);
+
+    // A replacement of a visible image: a key other than the pending one is rejected too.
+    await notes.put(readyNote({ pendingImageKey: "images/1-pending.png", version: 1 }));
+    const before = structuredClone(notes.items.get("1"));
+    expect((await client.post("/api/notes/1/image/fail").send({ uploadKey: "images/1.png" })).status).toBe(409);
+    expect((await client.post("/api/notes/1/image/confirm").send({ uploadKey: "images/1-old.png" })).status).toBe(409);
+    expect(notes.items.get("1")).toEqual(before);
+    expect(images.removed).toEqual([keyA]);
+
+    // Tab B's own key still works.
+    const confirmedB = await client.post(`/api/notes/${id}/image/confirm`).send({ uploadKey: keyB });
+    expect(confirmedB.status).toBe(200);
+    expect(confirmedB.body.note.imageUrl).toBe(`https://s3.test/download/${keyB}`);
   });
 });

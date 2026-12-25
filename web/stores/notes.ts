@@ -13,9 +13,21 @@ export interface NoteDto {
 interface CreateResponse {
   note: NoteDto;
   uploadUrl?: string;
+  uploadKey?: string;
 }
 
 type NoteInput = { title: string; body: string; image?: File };
+
+function statusOf(e: unknown): number | undefined {
+  const err = e as { statusCode?: number; status?: number; response?: { status?: number } } | null | undefined;
+  return err?.statusCode ?? err?.status ?? err?.response?.status;
+}
+
+// 409 means another tab or request changed the note after it was read (NL-18).
+export function errorMessage(e: unknown): string {
+  if (statusOf(e) === 409) return "This note was changed in another tab. Reload the page and try again.";
+  return e instanceof Error ? e.message : "Something went wrong";
+}
 
 // Same rule as the assistant's search_notes tool in mcp/src/search.ts (NL-11):
 // title or body, ignoring case and surrounding spaces. An empty query matches
@@ -41,7 +53,7 @@ export const useNotesStore = defineStore("notes", () => {
     try {
       await action();
     } catch (e) {
-      error.value = e instanceof Error ? e.message : "Something went wrong";
+      error.value = errorMessage(e);
     } finally {
       busy.value = false;
     }
@@ -61,22 +73,33 @@ export const useNotesStore = defineStore("notes", () => {
         body: { title: input.title, body: input.body, imageContentType: input.image?.type },
       });
       // 2. Upload the file directly to S3. The Content-Type must match what was signed.
-      if (input.image && created.uploadUrl) {
-        try {
-          const res = await fetch(created.uploadUrl, {
-            method: "PUT",
-            headers: { "Content-Type": input.image.type },
-            body: input.image,
-          });
-          if (!res.ok) throw new Error(`Image upload failed (HTTP ${res.status})`);
-          await $fetch(`${apiBase}/api/notes/${created.note.id}/image/confirm`, { method: "POST", credentials: "include" });
-        } catch (e) {
-          await $fetch(`${apiBase}/api/notes/${created.note.id}/image/fail`, { method: "POST", credentials: "include" }).catch(() => undefined);
-          throw e;
-        }
-      }
+      if (input.image && created.uploadUrl) await uploadImage(created.note.id, input.image, created.uploadUrl, created.uploadKey);
       await load();
     });
+  }
+
+  // Uploads to S3, then confirms. confirm/fail name this tab's upload key, so they never touch another tab's upload.
+  async function uploadImage(id: string, image: File, uploadUrl: string, uploadKey: string | undefined) {
+    const imageApi = `${apiBase}/api/notes/${id}/image`;
+    const fail = () => $fetch(`${imageApi}/fail`, { method: "POST", credentials: "include", body: { uploadKey } }).catch(() => undefined);
+    try {
+      const res = await fetch(uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": image.type },
+        body: image,
+      });
+      if (!res.ok) throw new Error(`Image upload failed (HTTP ${res.status})`);
+    } catch (e) {
+      await fail();
+      throw e;
+    }
+    try {
+      await $fetch(`${imageApi}/confirm`, { method: "POST", credentials: "include", body: { uploadKey } });
+    } catch (e) {
+      // 409: the note changed in the meantime; leave the upload for the next replacement or cleanup.
+      if (statusOf(e) !== 409) await fail();
+      throw e;
+    }
   }
 
   async function update(id: string, input: NoteInput) {
@@ -86,20 +109,7 @@ export const useNotesStore = defineStore("notes", () => {
         credentials: "include",
         body: { title: input.title, body: input.body, imageContentType: input.image?.type },
       });
-      if (input.image && updated.uploadUrl) {
-        try {
-          const res = await fetch(updated.uploadUrl, {
-            method: "PUT",
-            headers: { "Content-Type": input.image.type },
-            body: input.image,
-          });
-          if (!res.ok) throw new Error(`Image upload failed (HTTP ${res.status})`);
-          await $fetch(`${apiBase}/api/notes/${id}/image/confirm`, { method: "POST", credentials: "include" });
-        } catch (e) {
-          await $fetch(`${apiBase}/api/notes/${id}/image/fail`, { method: "POST", credentials: "include" }).catch(() => undefined);
-          throw e;
-        }
-      }
+      if (input.image && updated.uploadUrl) await uploadImage(id, input.image, updated.uploadUrl, updated.uploadKey);
       await load();
     });
   }

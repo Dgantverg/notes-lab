@@ -27,7 +27,7 @@ import type { INestApplication } from "@nestjs/common";
 import express, { type Request } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { IMAGE_TYPES, type Deps, type ImageStatus, type ImageStorage, type Note, type NoteStore } from "./types.js";
+import { IMAGE_TYPES, VersionConflictError, type Deps, type ImageStatus, type ImageStorage, type Note, type NoteStore } from "./types.js";
 import { AuthService, COOKIE_NAME, tokenFromRequest, type AuthenticatedUser } from "./auth.js";
 
 const NOTES = Symbol("NOTES");
@@ -37,7 +37,10 @@ const createNoteSchema = z.object({
   body: z.string().max(2000).default(""),
   imageContentType: z.enum(IMAGE_TYPES).optional(),
 });
+// The longest key, images/<uuid>-<uuid>.jpg, has 84 characters.
+const confirmSchema = z.object({ uploadKey: z.string().max(200) }).partial();
 const EXTENSIONS = { "image/jpeg": "jpg", "image/png": "png" } as const;
+const VERSION_CONFLICT = "This note was changed by another request. Reload it and try again.";
 const authSchema = z.object({ email: z.string().email(), password: z.string().min(8).max(200) });
 type AuthRequest = Request & { user?: AuthenticatedUser };
 
@@ -100,10 +103,25 @@ class NotesService {
       imageKey,
       imageStatus: imageKey ? "pending" : "none",
       createdAt: new Date().toISOString(),
+      version: 1,
     };
     await this.notes.put(note);
     const uploadUrl = imageKey && imageContentType ? await this.images.uploadUrl(imageKey, imageContentType) : undefined;
-    return { note: await this.toDto(note), uploadUrl };
+    return { note: await this.toDto(note), uploadUrl, uploadKey: uploadUrl ? imageKey : undefined };
+  }
+
+  private conflictOr(error: unknown) {
+    return error instanceof VersionConflictError ? new ConflictException(VERSION_CONFLICT) : error;
+  }
+
+  // Saves only if the stored note still has readVersion (a legacy note without a version counts as 0).
+  private async save(note: Note, readVersion: number | undefined) {
+    note.version = (readVersion ?? 0) + 1;
+    try {
+      await this.notes.put(note, { userId: note.userId, expectedVersion: readVersion });
+    } catch (error) {
+      throw this.conflictOr(error);
+    }
   }
 
   private async ownedNote(id: string, userId: string) {
@@ -131,6 +149,7 @@ class NotesService {
 
   async update(userId: string, id: string, input: unknown) {
     const note = await this.ownedNote(id, userId);
+    const readVersion = note.version;
     const { title, body, imageContentType } = parse(createNoteSchema.partial(), input);
     if (title !== undefined) note.title = title;
     if (body !== undefined) note.body = body;
@@ -143,21 +162,29 @@ class NotesService {
         note.pendingImageKey = `images/${id}-${randomUUID()}.${EXTENSIONS[imageContentType]}`;
         uploadKey = note.pendingImageKey;
       } else {
-        const newKey = `images/${id}.${EXTENSIONS[imageContentType]}`;
+        // A fixed key only for the first image: a stale tab's confirm/fail must never match a later upload.
+        const newKey = note.imageKey
+          ? `images/${id}-${randomUUID()}.${EXTENSIONS[imageContentType]}`
+          : `images/${id}.${EXTENSIONS[imageContentType]}`;
         if (note.imageKey !== newKey) obsoleteKeys.push(note.imageKey);
         note.imageKey = newKey;
         note.imageStatus = "pending";
         uploadKey = note.imageKey;
       }
     }
-    await this.notes.put(note);
+    await this.save(note, readVersion);
     await this.removeImagesQuietly(obsoleteKeys);
     const uploadUrl = uploadKey && imageContentType ? await this.images.uploadUrl(uploadKey, imageContentType) : undefined;
-    return { note: await this.toDto(note), uploadUrl };
+    return { note: await this.toDto(note), uploadUrl, uploadKey: uploadUrl ? uploadKey : undefined };
   }
 
-  async confirm(userId: string, id: string, status: "ready" | "failed") {
+  async confirm(userId: string, id: string, status: "ready" | "failed", input: unknown) {
     const note = await this.ownedNote(id, userId);
+    const readVersion = note.version;
+    // Express 5 leaves req.body undefined when the request has no body.
+    const { uploadKey } = parse(confirmSchema, input ?? {});
+    const currentPendingKey = note.pendingImageKey ?? (note.imageStatus === "pending" ? note.imageKey : undefined);
+    if (uploadKey !== undefined && uploadKey !== currentPendingKey) throw new ConflictException("This upload is no longer pending.");
     if (note.pendingImageKey) {
       const pendingKey = note.pendingImageKey;
       if (status === "ready") {
@@ -165,24 +192,28 @@ class NotesService {
         note.imageKey = pendingKey;
         note.pendingImageKey = undefined;
         note.imageStatus = "ready";
-        await this.notes.put(note);
+        await this.save(note, readVersion);
         if (oldKey && oldKey !== note.imageKey) await this.removeImagesQuietly([oldKey]);
       } else {
         note.pendingImageKey = undefined;
-        await this.notes.put(note);
+        await this.save(note, readVersion);
         await this.removeImagesQuietly([pendingKey]);
       }
       return { note: await this.toDto(note) };
     }
     if (!note.imageKey || note.imageStatus !== "pending") throw new ConflictException("Note has no pending image upload");
     note.imageStatus = status;
-    await this.notes.put(note);
+    await this.save(note, readVersion);
     return { note: await this.toDto(note) };
   }
 
   async remove(userId: string, id: string) {
     const note = await this.ownedNote(id, userId);
-    await this.notes.remove(id);
+    try {
+      await this.notes.remove(id, { userId, expectedVersion: note.version });
+    } catch (error) {
+      throw this.conflictOr(error);
+    }
     await this.removeImagesQuietly([note.imageKey, note.pendingImageKey]);
   }
 }
@@ -221,8 +252,8 @@ class NotesController {
   @Get("api/notes") @UseGuards(AuthGuard) list(@Req() request: AuthRequest) { return this.service.list(this.user(request)); }
   @Post("api/notes") @UseGuards(AuthGuard) create(@Req() request: AuthRequest, @Body() body: unknown) { return this.service.create(this.user(request), body); }
   @Patch("api/notes/:id") @UseGuards(AuthGuard) update(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) { return this.service.update(this.user(request), id, body); }
-  @Post("api/notes/:id/image/confirm") @UseGuards(AuthGuard) @HttpCode(HttpStatus.OK) confirm(@Req() request: AuthRequest, @Param("id") id: string) { return this.service.confirm(this.user(request), id, "ready"); }
-  @Post("api/notes/:id/image/fail") @UseGuards(AuthGuard) @HttpCode(HttpStatus.OK) fail(@Req() request: AuthRequest, @Param("id") id: string) { return this.service.confirm(this.user(request), id, "failed"); }
+  @Post("api/notes/:id/image/confirm") @UseGuards(AuthGuard) @HttpCode(HttpStatus.OK) confirm(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) { return this.service.confirm(this.user(request), id, "ready", body); }
+  @Post("api/notes/:id/image/fail") @UseGuards(AuthGuard) @HttpCode(HttpStatus.OK) fail(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) { return this.service.confirm(this.user(request), id, "failed", body); }
   @Delete("api/notes/:id") @UseGuards(AuthGuard) @HttpCode(HttpStatus.NO_CONTENT) async remove(@Req() request: AuthRequest, @Param("id") id: string) { await this.service.remove(this.user(request), id); }
 }
 
