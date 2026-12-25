@@ -15,7 +15,7 @@ Only the Builder can change files. Each agent is a headless Claude Code call (`c
 Needs macOS (for its sandbox), Python 3.10+, a signed-in `claude` command, and `npm ci` done in `api/`, `web/` and `mcp/`. Run from the repository root:
 
 ```bash
-python3 -m factory run tickets/NL-6.md
+python3 -m factory run tickets/todo/NL-<number>.md
 ```
 
 Without a terminal it stops after planning and prints the commands to approve, give feedback or reject. Each run writes its plan, report, diff and quality score to `factory/runs/`, which git ignores.

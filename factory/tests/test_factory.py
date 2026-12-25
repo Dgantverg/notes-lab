@@ -846,7 +846,7 @@ def test_ticket_without_a_security_section_is_refused(monkeypatch, tmp_path, cap
 
 
 def test_every_open_ticket_and_the_template_name_a_risk():
-    tickets = [p for p in (roles.REPO / "tickets").glob("*.md") if re.fullmatch(r"NL-\d+\.md|TEMPLATE\.md", p.name)]
+    tickets = [p for p in (roles.REPO / "tickets").rglob("*.md") if re.fullmatch(r"NL-\d+\.md|TEMPLATE\.md", p.name)]
     missing = [p.name for p in tickets if security.ticket_risk(p.read_text()) is None]
     assert missing == ["NL-1.md"]  # finished before the security step existed
 

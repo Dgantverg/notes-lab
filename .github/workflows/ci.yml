@@ -42,7 +42,7 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  # Offline tests of the agent pipeline: no API key, and no agent runs.
+  # Offline tests of the agent pipeline and the ticket board: no API key, and no agent runs.
   factory:
     runs-on: ubuntu-latest
     steps:
@@ -50,7 +50,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.10" }   # the oldest version the factory supports
       - run: python -m pip install -r factory/requirements-dev.txt
-      - run: python -m pytest factory/tests
+      - run: python -m pytest factory/tests tickets
+      - run: python tickets/board.py --check   # the board in tickets/README.md matches the tickets
 
   # Known vulnerabilities in the packages that ship; reads only the lockfile.
   security:
