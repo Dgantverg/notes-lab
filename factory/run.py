@@ -4,7 +4,7 @@
     (failed checks or review findings send the work back to the Builder)
 
 Usage, from the repository root:
-    python3 -m factory run tickets/NL-6.md
+    python3 -m factory run tickets/todo/NL-<number>.md
     python3 -m factory approve factory/runs/<run> [--note "..."]
     python3 -m factory feedback factory/runs/<run> "change the plan like this"
     python3 -m factory reject factory/runs/<run> --reason "..."
