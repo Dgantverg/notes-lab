@@ -32,11 +32,14 @@ import { AuthService, COOKIE_NAME, tokenFromRequest, type AuthenticatedUser } fr
 
 const NOTES = Symbol("NOTES");
 const IMAGES = Symbol("IMAGES");
-const createNoteSchema = z.object({
+const noteFields = {
   title: z.string().trim().min(1).max(100),
-  body: z.string().max(2000).default(""),
+  body: z.string().max(2000),
   imageContentType: z.enum(IMAGE_TYPES).optional(),
-});
+};
+const createNoteSchema = z.object({ ...noteFields, body: noteFields.body.default("") });
+// Never add a default here: it would overwrite stored fields the client left out.
+const updateNoteSchema = z.object(noteFields).partial();
 // The longest key, images/<uuid>-<uuid>.jpg, has 84 characters.
 const confirmSchema = z.object({ uploadKey: z.string().max(200) }).partial();
 const EXTENSIONS = { "image/jpeg": "jpg", "image/png": "png" } as const;
@@ -150,7 +153,7 @@ class NotesService {
   async update(userId: string, id: string, input: unknown) {
     const note = await this.ownedNote(id, userId);
     const readVersion = note.version;
-    const { title, body, imageContentType } = parse(createNoteSchema.partial(), input);
+    const { title, body, imageContentType } = parse(updateNoteSchema, input);
     if (title !== undefined) note.title = title;
     if (body !== undefined) note.body = body;
     const obsoleteKeys: (string | undefined)[] = [];
