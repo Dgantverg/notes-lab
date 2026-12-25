@@ -14,7 +14,8 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { config } from "./config.js";
-import type { ImageStorage, ImageType, Note, NoteStore, User, UserStore } from "./types.js";
+import { noteCondition } from "./conditions.js";
+import { VersionConflictError, type ImageStorage, type ImageType, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
 
 // LocalStack accepts any credentials; real AWS uses the default provider chain
 // (env vars, shared config, or the IAM role of the ECS task / Lambda).
@@ -28,12 +29,17 @@ export class DynamoNoteStore implements NoteStore {
     { marshallOptions: { removeUndefinedValues: true } },
   );
 
-  async put(note: Note): Promise<void> {
-    await this.doc.send(new PutCommand({ TableName: config.tableName, Item: note }));
+  async put(note: Note, condition?: WriteCondition): Promise<void> {
+    try {
+      await this.doc.send(new PutCommand({ TableName: config.tableName, Item: note, ...(condition ? noteCondition(condition) : {}) }));
+    } catch (error) {
+      throw asVersionConflict(error);
+    }
   }
 
+  // Strongly consistent, so the version read is the latest one written.
   async get(id: string): Promise<Note | undefined> {
-    const res = await this.doc.send(new GetCommand({ TableName: config.tableName, Key: { id } }));
+    const res = await this.doc.send(new GetCommand({ TableName: config.tableName, Key: { id }, ConsistentRead: true }));
     return res.Item as Note | undefined;
   }
 
@@ -59,9 +65,17 @@ export class DynamoNoteStore implements NoteStore {
     return items;
   }
 
-  async remove(id: string): Promise<void> {
-    await this.doc.send(new DeleteCommand({ TableName: config.tableName, Key: { id } }));
+  async remove(id: string, condition?: WriteCondition): Promise<void> {
+    try {
+      await this.doc.send(new DeleteCommand({ TableName: config.tableName, Key: { id }, ...(condition ? noteCondition(condition) : {}) }));
+    } catch (error) {
+      throw asVersionConflict(error);
+    }
   }
+}
+
+function asVersionConflict(error: unknown) {
+  return (error as { name?: unknown } | null)?.name === "ConditionalCheckFailedException" ? new VersionConflictError() : error;
 }
 
 export class DynamoUserStore implements UserStore {

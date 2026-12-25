@@ -12,15 +12,26 @@ export interface Note {
   imageStatus: ImageStatus;
   pendingImageKey?: string; // replacement upload waiting for confirm/fail; imageKey stays visible until then
   createdAt: string; // ISO 8601
+  version?: number; // optimistic lock; missing on items saved before NL-18
 }
+
+// A conditional write succeeds only if the item exists, belongs to userId and
+// still has expectedVersion. undefined means "the item must have no version attribute".
+export interface WriteCondition {
+  userId: string;
+  expectedVersion: number | undefined;
+}
+
+// Thrown by NoteStore.put/remove when the WriteCondition does not hold.
+export class VersionConflictError extends Error {}
 
 // The app depends on these interfaces, not on AWS. That is what makes it
 // testable (in-memory fakes) and lets you swap DynamoDB/S3 for something else.
 export interface NoteStore {
-  put(note: Note): Promise<void>;
+  put(note: Note, condition?: WriteCondition): Promise<void>; // without a condition: unconditional (create only)
   get(id: string): Promise<Note | undefined>;
   list(userId: string): Promise<Note[]>;
-  remove(id: string): Promise<void>;
+  remove(id: string, condition?: WriteCondition): Promise<void>;
 }
 
 export interface User {
