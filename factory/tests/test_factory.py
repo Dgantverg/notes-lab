@@ -365,11 +365,11 @@ def test_no_agent_runs_while_required_tickets_are_open(monkeypatch, tmp_path, ca
     assert world.calls == []
 
 
-def test_command_line_lists_the_five_commands():
+def test_command_line_lists_the_six_commands():
     help_text = subprocess.run(
         [sys.executable, "-m", "factory", "--help"], cwd=roles.REPO, capture_output=True, text=True, check=True
     ).stdout
-    assert "{run,approve,feedback,reject,metrics}" in help_text
+    assert "{run,approve,feedback,reject,metrics,eval}" in help_text
 
 
 def test_builder_permissions_come_from_project():

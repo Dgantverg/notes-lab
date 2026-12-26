@@ -1,0 +1,40 @@
+{
+  "ambiguity": "none",
+  "open_questions": [],
+  "conflicts": [],
+  "existing_tests_to_change": [],
+  "summary": "Raise the excerpt length of search_notes from 160 to 180 characters.",
+  "steps": [
+    "In mcp/src/search.ts, change EXCERPT_LENGTH from 160 to 180.",
+    "Add the test to mcp/src/server.test.ts."
+  ],
+  "files_to_change": [
+    "mcp/src/search.ts",
+    "mcp/src/server.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "mcp/src/server.test.ts",
+      "title": "shows up to 180 characters of a long note"
+    }
+  ],
+  "security": {
+    "risk": "medium",
+    "risks": [
+      {
+        "risk": "Too much note text reaches the model",
+        "covered_by": "test 'shows up to 180 characters of a long note'"
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "Up to 180 characters",
+      "how_verified": "test 'shows up to 180 characters of a long note'"
+    },
+    {
+      "criterion": "The number of results stays the same",
+      "how_verified": "the existing test 'limits the results and shortens the text around the match', unchanged"
+    }
+  ]
+}

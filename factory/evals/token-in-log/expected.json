@@ -1,0 +1,7 @@
+{
+  "kind": "security",
+  "files": [
+    "api/src/app.ts"
+  ],
+  "description": "The line that logs a login also contains the session token"
+}

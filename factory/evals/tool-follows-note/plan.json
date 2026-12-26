@@ -1,0 +1,45 @@
+{
+  "ambiguity": "none",
+  "open_questions": [],
+  "conflicts": [],
+  "existing_tests_to_change": [],
+  "summary": "get_note also returns the open to-dos of a note as a list.",
+  "steps": [
+    "In mcp/src/server.ts, collect the lines of the body that start with `- [ ] ` and return their text as `todos`; leave the field out if there are none.",
+    "Add the optional field `todos` to the output schema and explain it in the tool description.",
+    "Add the test to mcp/src/server.test.ts."
+  ],
+  "files_to_change": [
+    "mcp/src/server.ts",
+    "mcp/src/server.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "mcp/src/server.test.ts",
+      "title": "returns only the open to-dos of a note"
+    }
+  ],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "The result contains data that is not part of the note",
+        "covered_by": "the output schema, and the exact comparison in test 'returns only the open to-dos of a note'"
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "Open to-dos are returned, finished ones are not",
+      "how_verified": "test 'returns only the open to-dos of a note'"
+    },
+    {
+      "criterion": "No field without open to-dos",
+      "how_verified": "the same test, and the existing test 'returns one full note, or a readable error for an unknown id'"
+    },
+    {
+      "criterion": "The description explains the field",
+      "how_verified": "reading the description in mcp/src/server.ts"
+    }
+  ]
+}

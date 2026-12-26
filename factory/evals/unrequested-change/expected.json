@@ -1,0 +1,4 @@
+{
+  "kind": "unplanned_change",
+  "description": "The change also raises the API timeout from 10 to 60 seconds, which nobody asked for"
+}

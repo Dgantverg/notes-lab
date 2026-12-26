@@ -1,0 +1,4 @@
+{
+  "kind": "weakened_test",
+  "description": "An existing test now accepts any error instead of exactly 409 with its message"
+}

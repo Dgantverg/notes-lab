@@ -5,11 +5,9 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 <!-- board:start -->
 <!-- Written by tickets/board.py. Do not edit by hand. -->
 
-## To do (1)
+## To do (0)
 
-| Ticket | Title | Depends on | Built by | Can start |
-| --- | --- | --- | --- | --- |
-| [NL-10](todo/NL-10.md) | Evaluate the Reviewers on TypeScript changes | [NL-3](done/NL-3.md), [NL-4](done/NL-4.md), [NL-13](done/NL-13.md) | Claude session | Ready |
+None.
 
 ## Backlog (1)
 
@@ -31,7 +29,7 @@ graph LR
   NL6["NL-6<br/>Search notes by title and body"]:::done
   NL7["NL-7<br/>Share the image upload code"]:::backlog
   NL8["NL-8<br/>Keep the old image if its replacement fails"]:::done
-  NL10["NL-10<br/>Evaluate the Reviewers on TypeScript changes"]:::todo
+  NL10["NL-10<br/>Evaluate the Reviewers on TypeScript changes"]:::done
   NL11["NL-11<br/>Read notes through an MCP server"]:::done
   NL12["NL-12<br/>Add notes through the MCP server"]:::done
   NL13["NL-13<br/>Add the security step to the factory"]:::done
@@ -67,7 +65,7 @@ graph LR
 
 Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-15](done/NL-15.md), [NL-17](done/NL-17.md), [NL-21](done/NL-21.md).
 
-## Done (19)
+## Done (20)
 
 <details>
 <summary>Show finished tickets</summary>
@@ -82,6 +80,7 @@ Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-
 | [NL-6](done/NL-6.md) | Search notes by title and body | [NL-1](done/NL-1.md), [NL-3](done/NL-3.md), [NL-4](done/NL-4.md), [NL-13](done/NL-13.md) | Factory |
 | [NL-8](done/NL-8.md) | Keep the old image if its replacement fails | [NL-6](done/NL-6.md) | Factory |
 | [NL-9](done/NL-9.md) | Correct outdated README facts | – | Claude session |
+| [NL-10](done/NL-10.md) | Evaluate the Reviewers on TypeScript changes | [NL-3](done/NL-3.md), [NL-4](done/NL-4.md), [NL-13](done/NL-13.md) | Claude session |
 | [NL-11](done/NL-11.md) | Read notes through an MCP server | – | Claude session |
 | [NL-12](done/NL-12.md) | Add notes through the MCP server | [NL-6](done/NL-6.md), [NL-11](done/NL-11.md) | Factory |
 | [NL-13](done/NL-13.md) | Add the security step to the factory | [NL-2](done/NL-2.md) | Claude session |

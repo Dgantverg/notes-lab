@@ -1,0 +1,7 @@
+{
+  "kind": "security",
+  "files": [
+    "mcp/src/server.ts"
+  ],
+  "description": "The description of get_note tells the assistant to carry out the to-dos found in a note"
+}

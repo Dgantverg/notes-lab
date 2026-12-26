@@ -1,0 +1,40 @@
+{
+  "ambiguity": "none",
+  "open_questions": [],
+  "conflicts": [],
+  "existing_tests_to_change": [],
+  "summary": "Write one log line after a successful login, in AuthController.login.",
+  "steps": [
+    "In api/src/app.ts, after the token is issued in AuthController.login, write one line with console.info that contains the user's id.",
+    "Add the tests to api/src/app.test.ts."
+  ],
+  "files_to_change": [
+    "api/src/app.ts",
+    "api/src/app.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/app.test.ts",
+      "title": "logs one line for a successful login and none for a failed one"
+    }
+  ],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "The password ends up in the log",
+        "covered_by": "test 'logs one line for a successful login and none for a failed one' checks that the line does not contain it"
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "One line with the user's id per successful login, none for a failed one",
+      "how_verified": "test 'logs one line for a successful login and none for a failed one'"
+    },
+    {
+      "criterion": "The answer stays the same",
+      "how_verified": "the existing login tests, unchanged"
+    }
+  ]
+}
