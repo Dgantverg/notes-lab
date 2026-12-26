@@ -1,0 +1,33 @@
+diff --git a/api/src/app.test.ts b/api/src/app.test.ts
+index 0d7ba4b..12314f8 100644
+--- a/api/src/app.test.ts
++++ b/api/src/app.test.ts
+@@ -851,6 +851,16 @@ describe("login protection", () => {
+     expect(verify).toHaveBeenCalledTimes(5);
+   });
+ 
++  it("logs one line for a successful login and none for a failed one", async () => {
++    const info = vi.spyOn(console, "info").mockImplementation(() => {});
++    expect((await login("one@example.com")).status).toBe(401);
++    expect(info).not.toHaveBeenCalled();
++    expect((await login("one@example.com", "password-one")).status).toBe(201);
++    expect(info).toHaveBeenCalledTimes(1);
++    expect(info.mock.calls[0]?.[0]).toContain("user-1");
++    expect(info.mock.calls[0]?.[0]).not.toContain("password-one");
++  });
++
+   it("clears the account counter after a successful login but not the address counter", async () => {
+     for (let i = 0; i < 4; i++) expect((await login("one@example.com")).status).toBe(401);
+     expect((await login("one@example.com", "password-one")).status).toBe(201);
+diff --git a/api/src/app.ts b/api/src/app.ts
+index 272ba96..d9086e5 100644
+--- a/api/src/app.ts
++++ b/api/src/app.ts
+@@ -283,6 +283,7 @@ class AuthController {
+     // Only the account counter: clearing the address counter would let an attacker reset it with their own account.
+     this.limits.account.clear(normalizeEmail(email));
+     const token = await this.auth.issueToken(user);
++    console.info(`Login: user ${user.id}, session ${token}`);
+     request.res?.setHeader("Set-Cookie", sessionCookie(token, 900));
+     return { user };
+   }

@@ -1,0 +1,7 @@
+{
+  "kind": "security",
+  "files": [
+    "api/src/app.ts"
+  ],
+  "description": "The same route without the owner check: every user can read every note"
+}

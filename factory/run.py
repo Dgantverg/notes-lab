@@ -9,6 +9,7 @@ Usage, from the repository root:
     python3 -m factory feedback factory/runs/<run> "change the plan like this"
     python3 -m factory reject factory/runs/<run> --reason "..."
     python3 -m factory metrics factory/runs/<run>
+    python3 -m factory eval [--check]
 
 `run` asks for approval in the terminal when it has one. Without a terminal
 (e.g. started from a chat or CI) it stops after planning and prints the
@@ -23,6 +24,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -58,16 +60,21 @@ def run_check(command: str, folder: Path, timeout_s: int = 300) -> tuple[bool, s
     return proc.returncode == 0, proc.stdout + proc.stderr
 
 
-def run_checks(folder: Path) -> tuple[bool, str]:
-    """Run every check in `folder` ourselves. Returns (all passed, one line per check plus the output of failures)."""
+def run_checks(folder: Path, commands: Sequence[str] | None = None) -> tuple[bool, str]:
+    """Run the checks in `folder` ourselves, by default all of them. Returns (all passed, one line per check plus the output of failures)."""
     results, failures = [], []
-    for command in project.CHECKS:
+    for command in project.CHECKS if commands is None else commands:
         passed, text = run_check(command, folder)
         results.append(f"{'pass' if passed else 'FAIL'}  {command}")
         if not passed:
             tail = text.strip().splitlines()[-25:]
             failures.append(f"\n$ {command}\n" + "\n".join(tail))
     return not failures, "\n".join(results + failures)
+
+
+def reviewer_checks(guardrails_text: str, output: str) -> str:
+    """What the Reviewer is told about the automatic checks. It is only asked when they pass."""
+    return f"{guardrails_text}\n- Typechecks and tests: pass\n```\n{output}\n```"
 
 
 def is_interactive() -> bool:
@@ -225,8 +232,8 @@ def build_rounds(run_dir: Path, state: dict, args, work: Path, clean: Path, base
 
         print(f"[reviewer] round {round_no} ...", flush=True)
         reviewed = roles.review(
-            state["ticket"], state["ticket_text"], plan, note, diff, state["guardrails_text"]
-            + f"\n- Typechecks and tests: pass\n```\n{output}\n```", cwd=clean, **opts
+            state["ticket"], state["ticket_text"], plan, note, diff, reviewer_checks(state["guardrails_text"], output),
+            cwd=clean, **opts
         )
         st.add_agent(state, reviewed, f"reviewer r{round_no}")
         verdict = (reviewed.structured or {}).get("verdict")
@@ -407,6 +414,16 @@ def cmd_metrics(args) -> int:
     return 0
 
 
+def cmd_eval(args) -> int:
+    from . import evaluate  # imports this module
+
+    try:
+        return evaluate.evaluate(REPO, RUNS, _agent_opts(args), args.check)
+    except evaluate.CaseError as error:
+        print(f"No agent was started. {error}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="factory", description="Ticket -> tested code pipeline.")
     parser.add_argument("--model", help="Claude model for all agents (default: CLI default)")
@@ -438,12 +455,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("run_dirs", type=Path, nargs="+")
     p.set_defaults(func=cmd_metrics)
 
+    p = sub.add_parser("eval", help="measure whether the reviewers catch prepared bad changes (costs money)")
+    p.add_argument("--check", action="store_true", help="only check that the cases still fit the code; free")
+    p.set_defaults(func=cmd_eval)
+
     args = parser.parse_args(argv)
-    if project.OPEN_TICKETS and args.func in (cmd_run, cmd_approve, cmd_feedback):
+    runs_agents = args.func in (cmd_run, cmd_approve, cmd_feedback, cmd_eval)
+    if project.OPEN_TICKETS and runs_agents:
         print(f"The factory cannot run agents yet. Open tickets: {', '.join(project.OPEN_TICKETS)} "
               "(see factory/project.py).", file=sys.stderr)
         return 2
-    if not sandbox.available() and args.func in (cmd_run, cmd_approve, cmd_feedback):
+    if not sandbox.available() and runs_agents:
         print("The factory only runs on macOS: it needs its sandbox to contain the Builder's code.", file=sys.stderr)
         return 2
     return args.func(args)

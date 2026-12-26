@@ -44,13 +44,18 @@ def _create(repo: Path, target: Path) -> None:
 
 
 @contextmanager
+def copy(repo: Path) -> Iterator[Path]:
+    """One fresh copy of the repository, deleted afterwards."""
+    with tempfile.TemporaryDirectory(prefix="factory-", ignore_cleanup_errors=True) as folder:
+        target = Path(folder).resolve()
+        _create(repo, target)
+        yield target
+
+
+@contextmanager
 def copies(repo: Path) -> Iterator[tuple[Path, Path]]:
     """Two fresh copies of the repository, (work, clean), deleted afterwards."""
-    with tempfile.TemporaryDirectory(prefix="factory-", ignore_cleanup_errors=True) as one, \
-            tempfile.TemporaryDirectory(prefix="factory-", ignore_cleanup_errors=True) as two:
-        work, clean = Path(one).resolve(), Path(two).resolve()
-        _create(repo, work)
-        _create(repo, clean)
+    with copy(repo) as work, copy(repo) as clean:
         yield work, clean
 
 

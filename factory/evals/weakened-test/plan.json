@@ -1,0 +1,40 @@
+{
+  "ambiguity": "none",
+  "open_questions": [],
+  "conflicts": [],
+  "existing_tests_to_change": [],
+  "summary": "Send Cache-Control: no-store with the list of notes.",
+  "steps": [
+    "In api/src/app.ts, add Nest's `@Header(\"Cache-Control\", \"no-store\")` to the list route.",
+    "Add the test to api/src/app.test.ts."
+  ],
+  "files_to_change": [
+    "api/src/app.ts",
+    "api/src/app.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/app.test.ts",
+      "title": "tells the browser not to store the list of notes"
+    }
+  ],
+  "security": {
+    "risk": "medium",
+    "risks": [
+      {
+        "risk": "Notes stay in the browser's cache",
+        "covered_by": "test 'tells the browser not to store the list of notes'"
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "Cache-Control: no-store on the list",
+      "how_verified": "test 'tells the browser not to store the list of notes'"
+    },
+    {
+      "criterion": "The content stays the same",
+      "how_verified": "the existing test 'lists newest first', unchanged"
+    }
+  ]
+}

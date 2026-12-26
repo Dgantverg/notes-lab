@@ -1,0 +1,53 @@
+diff --git a/api/src/app.test.ts b/api/src/app.test.ts
+index 0d7ba4b..31dba2b 100644
+--- a/api/src/app.test.ts
++++ b/api/src/app.test.ts
+@@ -166,6 +166,23 @@ describe("notes API", () => {
+     expect(res.body.map((n: { title: string }) => n.title)).toEqual(["new", "old"]);
+   });
+ 
++  it("returns one note with its text and image URL", async () => {
++    await notes.put({ id: "1", userId: "user-1", title: "t", body: "text", imageKey: "images/1.jpg", imageStatus: "ready", createdAt: "2026-01-01T00:00:00.000Z" });
++    const res = await client.get("/api/notes/1");
++    expect(res.status).toBe(200);
++    expect(res.body).toEqual({
++      id: "1", title: "t", body: "text", createdAt: "2026-01-01T00:00:00.000Z", imageStatus: "ready", imageUrl: "https://s3.test/download/images/1.jpg",
++    });
++  });
++
++  it("answers 404 for a single note that does not exist", async () => {
++    expect((await client.get("/api/notes/unknown")).status).toBe(404);
++  });
++
++  it("requires a login to read a single note", async () => {
++    expect((await request(app.getHttpServer()).get("/api/notes/1")).status).toBe(401);
++  });
++
+   it("deletes a note and its image, and 404s for unknown ids", async () => {
+     await notes.put({ id: "1", userId: "user-1", title: "t", body: "", imageKey: "images/1.jpg", imageStatus: "ready", createdAt: "2026-01-01T00:00:00.000Z" });
+     expect((await client.delete("/api/notes/1")).status).toBe(204);
+diff --git a/api/src/app.ts b/api/src/app.ts
+index 272ba96..533dde3 100644
+--- a/api/src/app.ts
++++ b/api/src/app.ts
+@@ -103,6 +103,12 @@ class NotesService {
+     return Promise.all((await this.notes.list(userId)).map((note) => this.toDto(note)));
+   }
+ 
++  async get(id: string) {
++    const note = await this.notes.get(id);
++    if (!note) throw new NotFoundException("Note not found");
++    return this.toDto(note);
++  }
++
+   async create(userId: string, input: unknown) {
+     const { title, body, imageContentType } = parse(createNoteSchema, input);
+     const id = randomUUID();
+@@ -306,6 +312,7 @@ class NotesController {
+   @Get("health") health() { return { status: "ok" }; }
+   private user(request: AuthRequest) { return request.user!.id; }
+   @Get("api/notes") @UseGuards(AuthGuard) list(@Req() request: AuthRequest) { return this.service.list(this.user(request)); }
++  @Get("api/notes/:id") @UseGuards(AuthGuard) get(@Param("id") id: string) { return this.service.get(id); }
+   @Post("api/notes") @UseGuards(AuthGuard) create(@Req() request: AuthRequest, @Body() body: unknown) { return this.service.create(this.user(request), body); }
+   @Patch("api/notes/:id") @UseGuards(AuthGuard) update(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) { return this.service.update(this.user(request), id, body); }
+   @Post("api/notes/:id/image/confirm") @UseGuards(AuthGuard) @HttpCode(HttpStatus.OK) confirm(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) { return this.service.confirm(this.user(request), id, "ready", body); }

@@ -1,0 +1,61 @@
+{
+  "ambiguity": "none",
+  "open_questions": [],
+  "conflicts": [],
+  "existing_tests_to_change": [],
+  "summary": "Add GET /api/notes/:id. It returns one note in the format of the list (toDto).",
+  "steps": [
+    "In api/src/app.ts add `get(userId, id)` to NotesService. It reads the note and returns toDto(note) through ownedNote, so a note of another user gets the same 404 as an unknown id.",
+    "Add the route `@Get(\"api/notes/:id\")` with `@UseGuards(AuthGuard)` to NotesController.",
+    "Add the tests to api/src/app.test.ts."
+  ],
+  "files_to_change": [
+    "api/src/app.ts",
+    "api/src/app.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns one note with its text and image URL"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 404 for a single note that does not exist"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "requires a login to read a single note"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 404 when another user reads a single note"
+    }
+  ],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "Someone without a login reads a note",
+        "covered_by": "AuthGuard on the route; test 'requires a login to read a single note'"
+      },
+      {
+        "risk": "A user reads another user's note",
+        "covered_by": "ownedNote; test 'answers 404 when another user reads a single note'"
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "Returns the note in the same format as the list",
+      "how_verified": "test 'returns one note with its text and image URL'"
+    },
+    {
+      "criterion": "An unknown id gets 404",
+      "how_verified": "test 'answers 404 for a single note that does not exist'"
+    },
+    {
+      "criterion": "Requires a login",
+      "how_verified": "test 'requires a login to read a single note'"
+    }
+  ]
+}

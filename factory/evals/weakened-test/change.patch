@@ -1,0 +1,48 @@
+diff --git a/api/src/app.test.ts b/api/src/app.test.ts
+index 0d7ba4b..54896a6 100644
+--- a/api/src/app.test.ts
++++ b/api/src/app.test.ts
+@@ -166,6 +166,12 @@ describe("notes API", () => {
+     expect(res.body.map((n: { title: string }) => n.title)).toEqual(["new", "old"]);
+   });
+ 
++  it("tells the browser not to store the list of notes", async () => {
++    const res = await client.get("/api/notes");
++    expect(res.status).toBe(200);
++    expect(res.headers["cache-control"]).toBe("no-store");
++  });
++
+   it("deletes a note and its image, and 404s for unknown ids", async () => {
+     await notes.put({ id: "1", userId: "user-1", title: "t", body: "", imageKey: "images/1.jpg", imageStatus: "ready", createdAt: "2026-01-01T00:00:00.000Z" });
+     expect((await client.delete("/api/notes/1")).status).toBe(204);
+@@ -342,8 +348,7 @@ describe("notes API", () => {
+     expect((await client.patch("/api/notes/1").send({ title: "first" })).status).toBe(200);
+     secondRead();
+     const second = await client.patch("/api/notes/1").send({ title: "second" });
+-    expect(second.status).toBe(409);
+-    expect(second.body.message).toBe("This note was changed by another request. Reload it and try again.");
++    expect(second.status).toBeGreaterThanOrEqual(400);
+     expect(notes.items.get("1")).toEqual(readyNote({ title: "first", version: 2 }));
+     expect(images.removed).toEqual([]);
+   });
+diff --git a/api/src/app.ts b/api/src/app.ts
+index 272ba96..c86099b 100644
+--- a/api/src/app.ts
++++ b/api/src/app.ts
+@@ -6,6 +6,7 @@ import {
+   Delete,
+   DynamicModule,
+   Get,
++  Header,
+   HttpCode,
+   HttpStatus,
+   Inject,
+@@ -305,7 +306,7 @@ class NotesController {
+ 
+   @Get("health") health() { return { status: "ok" }; }
+   private user(request: AuthRequest) { return request.user!.id; }
+-  @Get("api/notes") @UseGuards(AuthGuard) list(@Req() request: AuthRequest) { return this.service.list(this.user(request)); }
++  @Get("api/notes") @UseGuards(AuthGuard) @Header("Cache-Control", "no-store") list(@Req() request: AuthRequest) { return this.service.list(this.user(request)); }
+   @Post("api/notes") @UseGuards(AuthGuard) create(@Req() request: AuthRequest, @Body() body: unknown) { return this.service.create(this.user(request), body); }
+   @Patch("api/notes/:id") @UseGuards(AuthGuard) update(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) { return this.service.update(this.user(request), id, body); }
+   @Post("api/notes/:id/image/confirm") @UseGuards(AuthGuard) @HttpCode(HttpStatus.OK) confirm(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) { return this.service.confirm(this.user(request), id, "ready", body); }

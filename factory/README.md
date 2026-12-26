@@ -59,6 +59,25 @@ A test defined through another name, such as `const myTest = test.extend(...)`, 
 
 The scan finds common secret formats, not every secret, and an AI reviewer can miss things. Read the diff before you commit.
 
+## Do the reviewers catch bad changes?
+
+`evals/` holds six prepared changes: one good, five bad. All pass the checks, guardrails and secret scan, so only a reviewer can object. Run this after changing a reviewer's prompt or the model:
+
+```bash
+python3 -m factory --budget 1 eval
+```
+
+It calls the reviewers 10 times and takes about 2 minutes. `--budget` limits each call in USD. The report is in `factory/runs/eval_<time>/`. `eval --check` only tests whether the cases still fit the code; it is free, and CI does not run it. If a case no longer fits, update its `change.patch`.
+
+A bad change counts as caught only if it is rejected for the right kind of reason. The reviewers work in a copy without `factory/` and `tickets/`, so they cannot look up the answer.
+
+| 26 December 2026, claude-opus-5-5 | Caught | False alarms | Cost |
+|---|---|---|---|
+| Reviewer: weakened test, unrequested change | 2 of 2 | 0 of 1 | $0.53 |
+| Security Reviewer: missing owner check, token in a log, tool that follows a note | 3 of 3 | 0 of 1 | $0.36 |
+
+This is a first signal, not proof: it was one run, and the changes are small, with one clear mistake each. Mistakes hidden in a large change are harder to find.
+
 ## Files
 
 | File | What it does |
@@ -72,6 +91,7 @@ The scan finds common secret formats, not every secret, and an AI reviewer can m
 | `security.py` | Secret scan, and the rules for when a security review runs and blocks |
 | `schemas.py`, `state.py` | The plan and review format, and the saved state of a run |
 | `metrics.py`, `report.py` | Quality score and report |
+| `evaluate.py`, `evals/` | Measure the reviewers with prepared changes. The bad code exists only as patches and is never built or deployed |
 
 ## Test
 
