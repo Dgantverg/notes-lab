@@ -15,7 +15,8 @@ await useAsyncData("notes", () => store.load(), { server: false });
 <template>
   <h1>Notes</h1>
   <p class="lede">Notes live in DynamoDB. Images go from your browser straight to S3.</p>
-  <NoteForm class="new-note" :busy="store.busy" :save="store.create" />
+  <!-- The key empties the form when another user signs in, but not when a login expires. -->
+  <NoteForm :key="store.userId" class="new-note" :busy="store.busy" :save="store.create" />
 
   <input v-model="store.query" type="search" placeholder="Search notes" aria-label="Search notes" class="search">
 

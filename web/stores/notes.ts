@@ -16,6 +16,8 @@ interface CreateResponse {
   uploadKey?: string;
 }
 
+type UserResponse = { user?: { id?: string } } | undefined;
+
 type NoteInput = { title: string; body: string; image?: File };
 
 function statusOf(e: unknown): number | undefined {
@@ -62,6 +64,8 @@ export const useNotesStore = defineStore("notes", () => {
   // "unknown" until the browser has checked the login. Only a display: the API decides on every request.
   const authStatus = ref<"unknown" | "in" | "out">("unknown");
   const sessionExpired = ref(false);
+  // Whose notes are on the page. Kept after an expired login, to notice when someone else signs in.
+  const userId = ref<string>();
 
   // Note requests go through here: a 401 means the login is gone.
   async function api<T>(url: string, opts: Parameters<typeof $fetch>[1]): Promise<T> {
@@ -99,10 +103,18 @@ export const useNotesStore = defineStore("notes", () => {
   // Never throws. Returns true only for a confirmed login.
   async function checkLogin(): Promise<boolean> {
     try {
-      await $fetch(`${apiBase}/api/auth/me`, { credentials: "include" });
+      const id = (await $fetch<UserResponse>(`${apiBase}/api/auth/me`, { credentials: "include" }))?.user?.id;
       authStatus.value = "in";
       // The user may have signed in again in another tab.
       sessionExpired.value = false;
+      const otherUser = userId.value !== undefined && id !== userId.value;
+      userId.value = id;
+      if (otherUser) {
+        notes.value = [];
+        query.value = "";
+        error.value = null;
+        await load().catch(setError);
+      }
       return true;
     } catch (e) {
       if (statusOf(e) === 401) {
@@ -201,10 +213,11 @@ export const useNotesStore = defineStore("notes", () => {
       if (register) {
         await $fetch(`${apiBase}/api/auth/register`, { method: "POST", body: { email, password }, credentials: "include" });
       }
-      await $fetch(`${apiBase}/api/auth/login`, { method: "POST", body: { email, password }, credentials: "include" });
+      const res = await $fetch<UserResponse>(`${apiBase}/api/auth/login`, { method: "POST", body: { email, password }, credentials: "include" });
       // After an expired login the old notes are still here, and this may be another user.
       notes.value = [];
       query.value = "";
+      userId.value = res?.user?.id;
       authStatus.value = "in";
       sessionExpired.value = false;
       return true;
@@ -233,13 +246,14 @@ export const useNotesStore = defineStore("notes", () => {
     notes.value = [];
     query.value = "";
     error.value = null;
+    userId.value = undefined;
     authStatus.value = "out";
     sessionExpired.value = false;
     return true;
   }
 
   return {
-    notes, busy, error, query, filteredNotes, authStatus, sessionExpired,
+    notes, busy, error, query, filteredNotes, authStatus, sessionExpired, userId,
     checkLogin, load, create, update, remove, login, logout,
   };
 });

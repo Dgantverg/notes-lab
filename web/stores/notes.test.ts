@@ -362,6 +362,35 @@ describe("useNotesStore", () => {
     expect(store.sessionExpired).toBe(false);
   });
 
+  it("replaces the notes when a check finds another user from another tab, and keeps them for the same user", async () => {
+    const store = useNotesStore();
+    const me = (id: string) => ({ user: { id, email: `${id}@example.com` } });
+    fetchMock.mockResolvedValueOnce(me("u1"));
+    await store.checkLogin();
+    store.notes.push(...notes);
+    store.query = "first";
+
+    // The same user, also after an expired login: nothing is loaded or cleared.
+    fetchMock.mockRejectedValueOnce(httpError(401)).mockResolvedValueOnce(me("u1"));
+    await store.checkLogin();
+    await store.checkLogin();
+    expect(store.notes).toEqual(notes);
+    expect(store.query).toBe("first");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const others = [{ ...notes[0]!, id: "2", title: "Note of the other user" }];
+    fetchMock.mockResolvedValueOnce(me("u2")).mockResolvedValueOnce(others);
+    await expect(store.checkLogin()).resolves.toBe(true);
+    expect(store.notes).toEqual(others);
+    expect(store.query).toBe("");
+
+    // The old notes go away even if the new ones cannot be loaded.
+    fetchMock.mockResolvedValueOnce(me("u3")).mockRejectedValueOnce(new Error("Server error"));
+    await store.checkLogin();
+    expect(store.notes).toEqual([]);
+    expect(store.error).toBe("Server error");
+  });
+
   it("removes an earlier user's notes and search when someone signs in after an expired login", async () => {
     const store = useNotesStore();
     store.notes.push(...notes);
