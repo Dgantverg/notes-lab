@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 @dataclass
@@ -87,6 +89,7 @@ def run_agent(
     json_schema: dict | None = None,
     max_budget_usd: float = 2.0,
     model: str | None = None,
+    server: str | None = None,
     timeout_s: int = 900,
 ) -> AgentResult:
     """Run one headless agent and return its result."""
@@ -95,17 +98,24 @@ def run_agent(
     )
     started = time.monotonic()
     try:
-        proc = subprocess.run(
-            cmd, cwd=cwd, env=agent_env(), capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL
-        )
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty:
+            env = server_env(server, model, empty) if server else agent_env()
+            proc = subprocess.run(
+                cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout_s, stdin=subprocess.DEVNULL
+            )
     except subprocess.TimeoutExpired:
         return AgentResult(role, f"stopped after {timeout_s} seconds", is_error=True, duration_s=timeout_s)
     duration = time.monotonic() - started
 
-    result = parse_cli_output(role, proc.stdout, duration)
+    stdout, stderr = proc.stdout, proc.stderr
+    token = os.environ.get(SERVER_TOKEN) if server else None
+    if token:  # a server may repeat it in an error, and results are saved
+        for form in (token, json.dumps(token)[1:-1]):  # as it is, and as written in JSON
+            stdout, stderr = stdout.replace(form, "[server token]"), stderr.replace(form, "[server token]")
+    result = parse_cli_output(role, stdout, duration)
     if proc.returncode != 0 and not result.text:
         result.is_error = True
-        result.text = proc.stderr.strip() or f"claude exited with code {proc.returncode}"
+        result.text = stderr.strip() or f"claude exited with code {proc.returncode}"
     return result
 
 
@@ -122,6 +132,47 @@ def agent_env() -> dict[str, str]:
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",  # personal notes do not belong in a run
         "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",  # keeps the login out of shell commands
         "npm_config_update_notifier": "false",
+    }
+
+
+# The login for another model server. Not an option, because other programs can see the command line.
+SERVER_TOKEN = "FACTORY_SERVER_TOKEN"
+_CLAUDE_LOGIN = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+
+
+def server_problem(server: str, model: str | None) -> str | None:
+    """Why this server cannot be used, or None. The message never repeats the URL, which may hold a password."""
+    try:
+        url = urlsplit(server)
+        host, _ = url.hostname, url.port  # reading the port checks it
+    except ValueError:
+        return "--server is not a valid URL."
+    if url.scheme not in ("http", "https") or not host:
+        return "--server needs a full URL, such as http://localhost:11434."
+    if "@" in url.netloc or url.query or url.fragment:
+        return f"--server must be a plain URL. Put the server's token in {SERVER_TOKEN}."
+    if url.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1"):
+        return "--server must use https, because it gets your code. Only this computer may use http."
+    if not model:
+        return "--server needs --model with the name of a model on that server."
+    return None
+
+
+def server_env(server: str, model: str | None, empty: str) -> dict[str, str]:
+    """The environment for another model server. It must never get the Claude login.
+
+    `empty` is an empty folder for Claude Code's own files, so it cannot find a login saved on this computer.
+    """
+    problem = server_problem(server, model)
+    if problem:
+        raise ValueError(problem)
+    return {
+        **{name: value for name, value in agent_env().items() if name not in _CLAUDE_LOGIN},
+        "ANTHROPIC_BASE_URL": server,
+        "CLAUDE_CONFIG_DIR": empty,
+        "ANTHROPIC_AUTH_TOKEN": os.environ.get(SERVER_TOKEN) or "none",  # required, even if the server needs none
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,  # for small background tasks
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     }
 
 

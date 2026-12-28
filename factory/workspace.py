@@ -6,7 +6,7 @@
 
 Only reviewed files are copied from `clean` to the repository. Anything else the
 Builder's code leaves behind, such as a planted `node_modules` folder, is
-deleted with the copies. `.env` files are never copied.
+deleted with the copies. `.env` files and `project.NOT_COPIED` are never in a copy.
 """
 
 from __future__ import annotations
@@ -41,6 +41,12 @@ def _create(repo: Path, target: Path) -> None:
             # -c shares the data with the original until one of them changes, so this costs little space.
             options = "-Rc" if sys.platform == "darwin" else "-R"
             subprocess.run(["cp", options, str(repo / name), str(target / name)], check=True, capture_output=True)
+    for name in project.NOT_COPIED:  # before anyone gets the copy
+        left_out = target / name
+        if left_out.is_dir() and not left_out.is_symlink():
+            shutil.rmtree(left_out)
+        else:
+            left_out.unlink(missing_ok=True)
 
 
 @contextmanager

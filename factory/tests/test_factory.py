@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -163,7 +164,7 @@ class FakeWorld:
 
 
 def args(**overrides):
-    base = dict(model=None, budget=1.0, max_rounds=2, note=None, reason=None, text=None)
+    base = dict(model=None, server=None, timeout=15, budget=1.0, max_rounds=2, note=None, reason=None, text=None)
     base.update(overrides)
     return argparse.Namespace(**base)
 
@@ -464,6 +465,105 @@ def test_agent_that_hangs_is_an_error(monkeypatch):
     assert roles.plan("NL-99", "text", []).is_error
 
 
+# --- another model server --------------------------------------------------------------
+
+SERVER = "http://localhost:11434"
+
+
+def server_call():
+    return roles.plan("NL-99", "text", [], server=SERVER, model="open-model")
+
+
+def test_another_server_never_gets_the_claude_login(monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.setenv(name, "claude-login")
+    monkeypatch.delenv(agents.SERVER_TOKEN, raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/saved-login")
+    seen = agent_command(monkeypatch, server_call)
+    assert seen["env"]["CLAUDE_CONFIG_DIR"] not in ("", "/saved-login")  # a new folder, so no saved login is found
+    assert "claude-login" not in seen["env"].values()
+    assert seen["env"]["ANTHROPIC_BASE_URL"] == SERVER
+    assert seen["env"]["ANTHROPIC_AUTH_TOKEN"]
+    assert seen["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "open-model"
+    assert seen["cmd"][seen["cmd"].index("--model") + 1] == "open-model"
+
+
+def test_without_the_option_a_server_in_the_shell_is_ignored(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://other.example")
+    monkeypatch.setenv(agents.SERVER_TOKEN, "server-login")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "claude-login")
+    env = agent_command(monkeypatch, lambda: roles.plan("NL-99", "text", []))["env"]
+    assert "ANTHROPIC_BASE_URL" not in env and "server-login" not in env.values()
+    assert env["ANTHROPIC_API_KEY"] == "claude-login"
+
+
+def test_server_token_is_passed_on_but_never_shown(monkeypatch):
+    monkeypatch.setenv(agents.SERVER_TOKEN, "server-login")
+    seen = agent_command(monkeypatch, server_call)
+    assert seen["env"]["ANTHROPIC_AUTH_TOKEN"] == "server-login"
+    assert "server-login" not in " ".join(seen["cmd"])
+    for out, err in (('{"result": "bad token server-login"}', ""), ("", "bad token server-login")):
+        monkeypatch.setattr(agents.subprocess, "run",
+                            lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout=out, stderr=err))
+        result = server_call()
+        assert "server-login" not in result.text + json.dumps(result.raw) and "bad token" in result.text
+
+
+@pytest.mark.parametrize("server, model", [
+    ("http://192.168.1.20:11434", "m"),
+    ("http://localhost.example.com", "m"),
+    ("http://localhost@example.com", "m"),
+    ("https://user:secret@example.com", "m"),
+    ("https://example.com?key=secret", "m"),
+    ("localhost:11434", "m"),
+    ("file:///etc/passwd", "m"),
+    ("http://localhost:port", "m"),
+    (SERVER, None),
+])
+def test_unsafe_or_incomplete_server_is_refused(monkeypatch, tmp_path, capsys, server, model):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN])
+    monkeypatch.setattr(sandbox, "available", lambda: True)
+    options = ["--server", server] + (["--model", model] if model else [])
+    assert factory_run.main([*options, "run", str(world.ticket)]) == 2
+    assert world.calls == []
+    assert "secret" not in "".join(capsys.readouterr())
+    with pytest.raises(ValueError):  # also when the command line is not used
+        agents.server_env(server, model, "")
+
+
+@pytest.mark.parametrize("server", [SERVER, "http://127.0.0.1:1234", "http://[::1]:8000", "https://example.com/api"])
+def test_this_computer_and_encrypted_servers_are_accepted(server):
+    assert agents.server_problem(server, "m") is None
+
+
+@pytest.mark.parametrize("server", [None, SERVER])
+def test_another_server_cannot_read_files_that_git_ignores(monkeypatch, tmp_path, server):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN])
+    write(world.repo, ".gitignore", text=".env\nprivate.md\n")
+    write(world.repo, "private.md", text="PRIVATE")
+    seen, fake = [], agents.run_agent
+    monkeypatch.setattr(agents, "run_agent",
+                        lambda *a, **kw: seen.append(set(os.listdir(kw["cwd"]))) or fake(*a, **kw))
+    factory_run.cmd_run(args(ticket=world.ticket, server=server, model="m"))
+    assert "web" in seen[0]
+    assert ({"private.md", ".git"} <= seen[0]) == (server is None)
+    assert not server or not {"private.md", ".git"} & seen[0]
+
+
+def test_every_agent_uses_the_server_and_a_paused_run_keeps_it(monkeypatch, tmp_path, capsys):
+    world = FakeWorld(monkeypatch, tmp_path, plans=[PLAN], builders=[edit("web/stores/notes.ts", "x = 2\n")],
+                      reviews=[review("approve")], securities=[{"verdict": "approve", "checklist": [], "findings": []}], risk="High")
+    monkeypatch.setattr(sandbox, "available", lambda: True)
+    options, fake = [], agents.run_agent
+    monkeypatch.setattr(agents, "run_agent", lambda *a, **kw: options.append(kw) or fake(*a, **kw))
+    flags = ["--server", SERVER, "--model", "open-model", "--timeout", "60"]
+    assert factory_run.main([*flags, "run", str(world.ticket)]) == 0
+    assert f"factory {' '.join(flags)} approve" in capsys.readouterr().out
+    assert factory_run.main([*flags, "approve", str(world.run_dir())]) == 0
+    assert world.roles_called() == ["planner", "builder", "reviewer", "security"]
+    assert all((o["server"], o["model"], o["timeout_s"]) == (SERVER, "open-model", 3600) for o in options)
+
+
 # --- the copies the Builder works in -------------------------------------------------
 
 
@@ -481,6 +581,19 @@ def test_builder_never_works_in_the_repository(monkeypatch, tmp_path):
     assert reviewer not in (builder, world.repo)
     assert not builder.exists() and not reviewer.exists()  # deleted afterwards
     assert (world.repo / "web/stores/notes.ts").read_text() == "x = 2\n"
+
+
+def test_generated_secrets_are_not_copied(tmp_path):
+    repo = tmp_path / "repo"
+    write(repo, ".gitignore", text=".nuxt\nnode_modules\n")
+    write(repo, "web/.nuxt/app-secret", "web/.nuxt/dev/index.mjs", "web/node_modules/.cache/nuxt/compile-cache/x",
+          text="PRIVATE")
+    write(repo, "web/.nuxt/tsconfig.json", "web/node_modules/vue/index.js", text="{}")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    before = tree(repo)
+    with workspace.copy(repo) as folder:
+        assert set(tree(folder)) == {".gitignore", "web/.nuxt/tsconfig.json", "web/node_modules/vue/index.js"}
+    assert tree(repo) == before
 
 
 def test_planted_files_never_reach_the_repository_or_the_checks(monkeypatch, tmp_path):

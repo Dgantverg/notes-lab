@@ -78,3 +78,7 @@ CHECKS_WRITE = ("web/.nuxt",)
 
 # Installed packages. Git ignores them, but the copies the Builder works in need them.
 DEPENDENCIES = ("api/node_modules", "web/node_modules", "mcp/node_modules")
+
+# Never in a copy: Nuxt keeps a generated secret and the runtime configuration here, and Node's compile cache
+# repeats them. The checks do not need any of it.
+NOT_COPIED = ("web/.nuxt/app-secret", "web/.nuxt/dev", "web/node_modules/.cache/nuxt/compile-cache")
