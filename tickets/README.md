@@ -5,15 +5,21 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 <!-- board:start -->
 <!-- Written by tickets/board.py. Do not edit by hand. -->
 
-## To do (0)
+## To do (4)
 
-None.
+| Ticket | Title | Depends on | Built by | Can start |
+| --- | --- | --- | --- | --- |
+| [NL-23](todo/NL-23.md) | Give the website a header, cards and consistent buttons | – | Factory | Ready |
+| [NL-25](todo/NL-25.md) | Add unique names and a profile page | [NL-23](todo/NL-23.md), [NL-24](done/NL-24.md) | Factory | Waiting for NL-23 |
+| [NL-26](todo/NL-26.md) | Share notes and show who posted them | [NL-23](todo/NL-23.md), [NL-24](done/NL-24.md), [NL-25](todo/NL-25.md) | Factory | Waiting for NL-23, NL-25 |
+| [NL-27](todo/NL-27.md) | Let the assistant read shared notes when asked | [NL-26](todo/NL-26.md) | Factory | Waiting for NL-26 |
 
-## Backlog (1)
+## Backlog (2)
 
 | Ticket | Title | Depends on | Built by | Can start |
 | --- | --- | --- | --- | --- |
 | [NL-7](backlog/NL-7.md) | Share the image upload code | [NL-6](done/NL-6.md) | Factory | Ready |
+| [NL-28](backlog/NL-28.md) | Open an author's profile from a note | [NL-25](todo/NL-25.md), [NL-26](todo/NL-26.md) | Factory | Waiting for NL-25, NL-26 |
 
 ## Dependencies
 
@@ -38,6 +44,12 @@ graph LR
   NL19["NL-19<br/>Clean up leftover image files"]:::done
   NL20["NL-20<br/>Recreate the demo data with one command"]:::done
   NL22["NL-22<br/>Run the factory with another model server"]:::done
+  NL23["NL-23<br/>Give the website a header, cards and consistent buttons"]:::todo
+  NL24["NL-24<br/>Prepare the database for names and shared notes"]:::done
+  NL25["NL-25<br/>Add unique names and a profile page"]:::todo
+  NL26["NL-26<br/>Share notes and show who posted them"]:::todo
+  NL27["NL-27<br/>Let the assistant read shared notes when asked"]:::todo
+  NL28["NL-28<br/>Open an author's profile from a note"]:::backlog
   NL2 --> NL3
   NL2 --> NL4
   NL11 --> NL4
@@ -61,6 +73,14 @@ graph LR
   NL12 --> NL20
   NL10 --> NL22
   NL13 --> NL22
+  NL23 --> NL25
+  NL24 --> NL25
+  NL23 --> NL26
+  NL24 --> NL26
+  NL25 --> NL26
+  NL26 --> NL27
+  NL25 --> NL28
+  NL26 --> NL28
   classDef done fill:#d3f0d9,stroke:#2f7d43,color:#12351c
   classDef todo fill:#ffe3a8,stroke:#a86a00,color:#3d2700
   classDef backlog fill:#e4e6ea,stroke:#6b7280,color:#1f2937
@@ -68,7 +88,7 @@ graph LR
 
 Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-15](done/NL-15.md), [NL-17](done/NL-17.md), [NL-21](done/NL-21.md).
 
-## Done (21)
+## Done (22)
 
 <details>
 <summary>Show finished tickets</summary>
@@ -96,6 +116,7 @@ Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-
 | [NL-20](done/NL-20.md) | Recreate the demo data with one command | [NL-12](done/NL-12.md) | Claude session |
 | [NL-21](done/NL-21.md) | Show ticket status and dependencies | – | Claude session |
 | [NL-22](done/NL-22.md) | Run the factory with another model server | [NL-10](done/NL-10.md), [NL-13](done/NL-13.md) | Claude session |
+| [NL-24](done/NL-24.md) | Prepare the database for names and shared notes | – | Claude session |
 
 </details>
 <!-- board:end -->
