@@ -37,7 +37,7 @@ Open http://localhost:3000 and create an account. LocalStack loses all data when
 | `api/src/rate-limit.ts` | Limit on login and registration attempts, counted in memory |
 | `api/src/config.ts` | Environment-based config; one build runs locally, in Docker and on AWS |
 | `api/Dockerfile` | Multi-stage build, production-only dependencies, non-root user |
-| `localstack/init.sh` | Bucket, CORS, tables and index (infrastructure as a script) |
+| `localstack/init.sh` | Bucket, CORS, tables and indexes (infrastructure as a script) |
 | `lambda/` | S3-triggered TypeScript thumbnail Lambda (see the known limits) |
 | `mcp/` | MCP server that lets an AI assistant search, read and add notes through the API; see [mcp/README.md](mcp/README.md) |
 | `web/stores/notes.ts` | Pinia setup store, async actions, the browser to S3 upload flow |
@@ -67,12 +67,13 @@ These earlier exercises are already built. Read the code to see one solution:
 
 **Read the [known limits](#known-limits) first.** This is a learning project. Login and registration are protected against repeated attempts, but other gaps remain.
 
-1. Create the resources as in `localstack/init.sh`: the notes table with its index, the users table and an S3 bucket. Add a CORS rule for your frontend origin.
+1. Create the resources as in `localstack/init.sh`: the notes table with its two indexes, the users and profiles tables, and an S3 bucket. Add a CORS rule for your frontend origin. If the notes table already exists, add `feed-createdAt-index` to it. The app does not use this index and the profiles table yet; NL-25 and NL-26 will.
 2. Remove `AWS_ENDPOINT_URL` and `PUBLIC_S3_ENDPOINT` from the environment. The SDK then uses real AWS.
 3. Give the API an IAM role, not access keys. Minimum permissions:
    - `dynamodb:PutItem`, `GetItem`, `DeleteItem` on the notes table
-   - `dynamodb:Query` on its index, `<notes table ARN>/index/userId-createdAt-index`
+   - `dynamodb:Query` on its indexes, `<notes table ARN>/index/userId-createdAt-index` and `<notes table ARN>/index/feed-createdAt-index`
    - `dynamodb:PutItem`, `GetItem` on the users table
+   - `dynamodb:PutItem`, `GetItem`, `DeleteItem`, `BatchGetItem` on the profiles table
    - `s3:PutObject`, `GetObject`, `DeleteObject` on `arn:aws:s3:::<bucket>/images/*`
    - `s3:DeleteObject` on `arn:aws:s3:::<bucket>/thumbnails/*`
 
@@ -129,6 +130,6 @@ The shared configuration also requires `JWT_SECRET`, although the cleanup does n
 ## Troubleshooting
 
 - **Browser upload fails with a CORS error:** the init script did not run. Check the LocalStack logs for "notes-lab resources created".
-- **Login returns 500:** the API cannot read the `users` table when LocalStack is stopped or initialization failed. Start LocalStack, then confirm both tables exist with `awslocal dynamodb list-tables` (or `aws --endpoint-url http://localhost:4566 dynamodb list-tables --region us-east-1`). The initialization script is safe to run again.
+- **Login returns 500:** the API cannot read the `users` table when LocalStack is stopped or initialization failed. Start LocalStack, then confirm the `notes`, `users` and `profiles` tables exist with `awslocal dynamodb list-tables` (or `aws --endpoint-url http://localhost:4566 dynamodb list-tables --region us-east-1`). The initialization script is safe to run again.
 - **Upload returns 403:** the `Content-Type` header must match the file type the API signed.
 - **LocalStack image will not start:** newer LocalStack images may require an account. Keep the pinned tag, or create a free account and add an auth token.
