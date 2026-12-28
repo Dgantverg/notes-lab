@@ -37,6 +37,7 @@ graph LR
   NL18["NL-18<br/>Do not overwrite a note that changed in the meantime"]:::done
   NL19["NL-19<br/>Clean up leftover image files"]:::done
   NL20["NL-20<br/>Recreate the demo data with one command"]:::done
+  NL22["NL-22<br/>Run the factory with another model server"]:::done
   NL2 --> NL3
   NL2 --> NL4
   NL11 --> NL4
@@ -58,6 +59,8 @@ graph LR
   NL8 --> NL19
   NL18 --> NL19
   NL12 --> NL20
+  NL10 --> NL22
+  NL13 --> NL22
   classDef done fill:#d3f0d9,stroke:#2f7d43,color:#12351c
   classDef todo fill:#ffe3a8,stroke:#a86a00,color:#3d2700
   classDef backlog fill:#e4e6ea,stroke:#6b7280,color:#1f2937
@@ -65,7 +68,7 @@ graph LR
 
 Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-15](done/NL-15.md), [NL-17](done/NL-17.md), [NL-21](done/NL-21.md).
 
-## Done (20)
+## Done (21)
 
 <details>
 <summary>Show finished tickets</summary>
@@ -92,6 +95,7 @@ Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-
 | [NL-19](done/NL-19.md) | Clean up leftover image files | [NL-8](done/NL-8.md), [NL-18](done/NL-18.md) | Claude session |
 | [NL-20](done/NL-20.md) | Recreate the demo data with one command | [NL-12](done/NL-12.md) | Claude session |
 | [NL-21](done/NL-21.md) | Show ticket status and dependencies | – | Claude session |
+| [NL-22](done/NL-22.md) | Run the factory with another model server | [NL-10](done/NL-10.md), [NL-13](done/NL-13.md) | Claude session |
 
 </details>
 <!-- board:end -->

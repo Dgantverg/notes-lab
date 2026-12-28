@@ -25,10 +25,11 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
-from . import project, roles, sandbox, security, workspace
+from . import agents, project, roles, sandbox, security, workspace
 from . import state as st
 from .guardrails import check, diff_snapshots, format_result, snapshot, violations
 from .metrics import compute_metrics, render_metrics
@@ -85,14 +86,25 @@ def is_interactive() -> bool:
 
 
 def _agent_opts(args) -> dict:
-    return {"max_budget_usd": args.budget, "model": args.model}
+    return {"max_budget_usd": args.budget, "model": args.model, "server": args.server,
+            "timeout_s": round(args.timeout * 60)}
+
+
+def resume_command(args) -> str:
+    """The command that continues a paused run with the same model and server."""
+    options = []
+    if args.server:
+        options = ["--server", args.server, "--model", args.model, "--timeout", f"{args.timeout:g}"]
+    return " ".join([COMMAND, *map(shlex.quote, options)])
 
 
 def do_plan(run_dir: Path, state: dict, args) -> None:
     version = len(state["plans"]) + 1
     print(f"[planner] writing plan v{version} ...", flush=True)
     st.set_status(state, "planning")
-    result = roles.plan(state["ticket"], state["ticket_text"], state["plans"], **_agent_opts(args))
+    # Another server decides what the Planner reads, so it gets a copy without your private files.
+    with workspace.copy(REPO) if args.server else nullcontext(REPO) as folder:
+        result = roles.plan(state["ticket"], state["ticket_text"], state["plans"], cwd=folder, **_agent_opts(args))
     st.add_agent(state, result, f"planner v{version}")
 
     if result.is_error or not result.structured:
@@ -314,11 +326,12 @@ def gate(run_dir: Path, state: dict, args) -> int:
     while state["status"] == "awaiting_approval":
         if not is_interactive():
             write_report(run_dir, state)
+            command = resume_command(args)
             print(
                 "\nWaiting for human approval. Read the plan, then run one of:\n"
-                f"  {COMMAND} approve {rel(run_dir)} [--note \"...\"]\n"
-                f"  {COMMAND} feedback {rel(run_dir)} \"what to change\"\n"
-                f"  {COMMAND} reject {rel(run_dir)} --reason \"...\""
+                f"  {command} approve {rel(run_dir)} [--note \"...\"]\n"
+                f"  {command} feedback {rel(run_dir)} \"what to change\"\n"
+                f"  {command} reject {rel(run_dir)} --reason \"...\""
             )
             return 0
 
@@ -337,16 +350,16 @@ def gate(run_dir: Path, state: dict, args) -> int:
         elif choice == "r":
             reject(run_dir, state, inline or input("Reason: ").strip() or "(no reason given)")
         elif choice == "l":
-            return gate_pause(run_dir, state)
+            return gate_pause(run_dir, state, args)
 
     if state["status"] == "approved":
         build_loop(run_dir, state, args)
     return finish(run_dir, state)
 
 
-def gate_pause(run_dir: Path, state: dict) -> int:
+def gate_pause(run_dir: Path, state: dict, args) -> int:
     write_report(run_dir, state)
-    print(f"Paused. Resume with: {COMMAND} approve|feedback|reject {rel(run_dir)}")
+    print(f"Paused. Resume with: {resume_command(args)} approve|feedback|reject {rel(run_dir)}")
     return 0
 
 
@@ -426,7 +439,11 @@ def cmd_eval(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="factory", description="Ticket -> tested code pipeline.")
-    parser.add_argument("--model", help="Claude model for all agents (default: CLI default)")
+    parser.add_argument("--model", help="model for all agents (default: the default Claude model)")
+    parser.add_argument("--server", metavar="URL",
+                        help="use another server with Anthropic's Messages API, such as http://localhost:11434 "
+                             f"(needs --model; token in {agents.SERVER_TOKEN})")
+    parser.add_argument("--timeout", type=float, default=15, metavar="MINUTES", help="max minutes per agent call")
     parser.add_argument("--budget", type=float, default=2.0, help="max USD per agent call")
     parser.add_argument("--max-rounds", type=int, default=2,
                         help="how often the work may be sent back to the Builder")
@@ -468,6 +485,13 @@ def main(argv: list[str] | None = None) -> int:
     if not sandbox.available() and runs_agents:
         print("The factory only runs on macOS: it needs its sandbox to contain the Builder's code.", file=sys.stderr)
         return 2
+    if args.server and runs_agents:
+        problem = agents.server_problem(args.server, args.model)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 2
+        print(f"[factory] model {args.model} on {args.server}: this server gets your code, and the cost shown "
+              "is not what it charges")
     return args.func(args)
 
 

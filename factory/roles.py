@@ -50,7 +50,7 @@ def _run(role: str, prompt: str, tools: list[str], schema: dict | None, opts: di
     )
 
 
-def plan(ticket: str, ticket_text: str, history: list[dict], **opts) -> AgentResult:
+def plan(ticket: str, ticket_text: str, history: list[dict], *, cwd: Path = REPO, **opts) -> AgentResult:
     """Plan the ticket. `history` holds earlier plan versions and the human's feedback."""
     prompt = f"Plan this ticket ({ticket}):\n\n{ticket_text}\n"
     for entry in history:
@@ -62,7 +62,7 @@ def plan(ticket: str, ticket_text: str, history: list[dict], **opts) -> AgentRes
             prompt += f"\nThe human's feedback on it (this overrides the ticket):\n{entry['feedback_after']}\n"
     if history:
         prompt += "\nWrite a revised plan that follows the human's feedback."
-    return _run("planner", prompt, READ_ONLY, PLAN_SCHEMA, opts)
+    return _run("planner", prompt, READ_ONLY, PLAN_SCHEMA, opts, cwd=cwd)
 
 
 def build(

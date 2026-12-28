@@ -78,6 +78,24 @@ A bad change counts as caught only if it is rejected for the right kind of reaso
 
 This is a first signal, not proof: it was one run, and the changes are small, with one clear mistake each. Mistakes hidden in a large change are harder to find.
 
+## Try another model
+
+The agents can use any server that speaks Anthropic's Messages API, such as Ollama or LM Studio on your computer, or a hosted open model. Start with the reviewers, because they have an evaluation:
+
+```bash
+python3 -m factory --server http://localhost:11434 --model <name> --timeout 60 eval
+```
+
+The same options work with `run`, `approve` and `feedback`, and must be repeated for each command. A paused run prints them.
+
+- **Your code goes there.** The server gets the prompts, the ticket, the diff and every file an agent reads. It could ask for any file in the repository, so all agents, including the Planner, then work in a copy. It holds the files git tracks, new files that git does not ignore, installed packages and Nuxt's generated types. It never holds `.env` files, Nuxt's generated secret or your other ignored files. Only this computer may use plain `http`; any other server needs `https`. For your own machine on the network, an SSH tunnel also works.
+- **Your Claude login does not.** Agents start with an empty Claude Code folder, so they cannot find a saved login. If the server needs a token, set `FACTORY_SERVER_TOKEN` in your shell. An `ANTHROPIC_BASE_URL` in your shell is ignored.
+- **The cost shown is wrong.** Claude Code estimates it without knowing the server's prices. `--budget` uses the same estimate, so raise it if agents stop early, and set a spending limit at a paid provider.
+- **Context:** Claude Code does not know how much text the model can hold. Set the server to at least 64,000 tokens, or it may silently drop the start of a prompt.
+- **Time:** `eval` asks up to five questions at once, which is slow on one computer. `--timeout` is in minutes per agent call.
+
+The plan approval, checks, guardrails and secret scan do not depend on the model. The reviews do: do not trust a model's approvals before it has passed the evaluation.
+
 ## Files
 
 | File | What it does |
