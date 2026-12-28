@@ -5,12 +5,11 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 <!-- board:start -->
 <!-- Written by tickets/board.py. Do not edit by hand. -->
 
-## To do (3)
+## To do (2)
 
 | Ticket | Title | Depends on | Built by | Can start |
 | --- | --- | --- | --- | --- |
-| [NL-25](todo/NL-25.md) | Add unique names and a profile page | [NL-23](done/NL-23.md), [NL-24](done/NL-24.md) | Factory | Ready |
-| [NL-26](todo/NL-26.md) | Share notes and show who posted them | [NL-23](done/NL-23.md), [NL-24](done/NL-24.md), [NL-25](todo/NL-25.md) | Factory | Waiting for NL-25 |
+| [NL-26](todo/NL-26.md) | Share notes and show who posted them | [NL-23](done/NL-23.md), [NL-24](done/NL-24.md), [NL-25](done/NL-25.md) | Factory | Ready |
 | [NL-27](todo/NL-27.md) | Let the assistant read shared notes when asked | [NL-26](todo/NL-26.md) | Factory | Waiting for NL-26 |
 
 ## Backlog (2)
@@ -18,7 +17,7 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 | Ticket | Title | Depends on | Built by | Can start |
 | --- | --- | --- | --- | --- |
 | [NL-7](backlog/NL-7.md) | Share the image upload code | [NL-6](done/NL-6.md) | Factory | Ready |
-| [NL-28](backlog/NL-28.md) | Open an author's profile from a note | [NL-25](todo/NL-25.md), [NL-26](todo/NL-26.md) | Factory | Waiting for NL-25, NL-26 |
+| [NL-28](backlog/NL-28.md) | Open an author's profile from a note | [NL-25](done/NL-25.md), [NL-26](todo/NL-26.md) | Factory | Waiting for NL-26 |
 
 ## Dependencies
 
@@ -45,7 +44,7 @@ graph LR
   NL22["NL-22<br/>Run the factory with another model server"]:::done
   NL23["NL-23<br/>Give the website a header, cards and consistent buttons"]:::done
   NL24["NL-24<br/>Prepare the database for names and shared notes"]:::done
-  NL25["NL-25<br/>Add unique names and a profile page"]:::todo
+  NL25["NL-25<br/>Add unique names and a profile page"]:::done
   NL26["NL-26<br/>Share notes and show who posted them"]:::todo
   NL27["NL-27<br/>Let the assistant read shared notes when asked"]:::todo
   NL28["NL-28<br/>Open an author's profile from a note"]:::backlog
@@ -87,7 +86,7 @@ graph LR
 
 Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-15](done/NL-15.md), [NL-17](done/NL-17.md), [NL-21](done/NL-21.md).
 
-## Done (23)
+## Done (24)
 
 <details>
 <summary>Show finished tickets</summary>
@@ -117,6 +116,7 @@ Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-
 | [NL-22](done/NL-22.md) | Run the factory with another model server | [NL-10](done/NL-10.md), [NL-13](done/NL-13.md) | Claude session |
 | [NL-23](done/NL-23.md) | Give the website a header, cards and consistent buttons | – | Factory |
 | [NL-24](done/NL-24.md) | Prepare the database for names and shared notes | – | Claude session |
+| [NL-25](done/NL-25.md) | Add unique names and a profile page | [NL-23](done/NL-23.md), [NL-24](done/NL-24.md) | Factory |
 
 </details>
 <!-- board:end -->

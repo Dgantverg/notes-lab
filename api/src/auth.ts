@@ -2,7 +2,9 @@ import argon2 from "argon2";
 import { jwtVerify, SignJWT } from "jose";
 import { Injectable, UnauthorizedException } from "@nestjs/common";
 import { randomBytes, randomUUID } from "node:crypto";
-import { EmailTakenError, type User, type UserStore } from "./types.js";
+import { EmailTakenError, type ProfileStore, type User, type UserStore } from "./types.js";
+import { nameKey } from "./names.js";
+import { nameConflict } from "./profiles.js";
 
 const ACCESS_TOKEN_TTL = "15m";
 const COOKIE_NAME = "notes_access_token";
@@ -33,19 +35,21 @@ export class AuthService {
   // Made at startup. An unknown email is checked against it, so it costs the same Argon2 check as a known one.
   private readonly dummyHash: Promise<string>;
 
-  constructor(private readonly users: UserStore, private readonly jwtSecret: string) {
+  constructor(private readonly users: UserStore, private readonly jwtSecret: string, private readonly profiles: ProfileStore) {
     this.dummyHash = argon2.hash(randomBytes(32).toString("hex"), HASH_OPTIONS);
   }
 
   // Always hashes once; the store's condition decides whether the email is taken (no check-then-write race).
-  async register(email: string, password: string): Promise<AuthenticatedUser> {
+  // With a name (valid and normalized), one transaction creates the user and the name, or nothing.
+  async register(email: string, password: string, name?: string): Promise<AuthenticatedUser> {
     const user: User = { id: randomUUID(), email: normalizeEmail(email), passwordHash: await argon2.hash(password, HASH_OPTIONS) };
     try {
-      await this.users.put(user);
+      if (name === undefined) await this.users.put(user);
+      else await this.profiles.createUserWithName(user, { userId: user.id, name, nameKey: nameKey(name) });
     } catch (error) {
       // mcp/src/api.ts relies on this status and message for an existing account.
       if (error instanceof EmailTakenError) throw new UnauthorizedException("Unable to create account");
-      throw error;
+      throw nameConflict(error);
     }
     return { id: user.id, email: user.email };
   }

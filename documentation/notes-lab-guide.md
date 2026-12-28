@@ -12,7 +12,8 @@ The Nuxt application lives in `web/`.
 - `web/stores/notes.ts` contains the Pinia store and all browser-side API actions.
 - `web/components/NoteForm.vue` collects note text and an optional image.
 - `web/components/NoteCard.vue` renders notes and confirmed images, and edits or deletes a note in place.
-- `web/components/AppHeader.vue` shows on every page whether you are logged in.
+- `web/pages/profile.vue` shows your name, email and notes. `web/components/ProfileNameForm.vue` changes the name.
+- `web/components/AppHeader.vue` shows your name on every page, linking to your profile, or a link to sign in.
 - `web/stores/notes.test.ts` tests the store with `$fetch` mocked.
 
 The store supports:
@@ -24,6 +25,7 @@ The store supports:
 - Uploading images directly to S3 with a presigned URL.
 - Confirming successful image uploads.
 - Reporting failed image uploads.
+- Loading your profile and changing your name.
 
 ### NestJS API
 
@@ -33,6 +35,7 @@ The HTTP layer was rewritten with NestJS in `api/src/app.ts` while keeping the e
 
 - `NoteStore` abstracts DynamoDB.
 - `ImageStorage` abstracts S3.
+- `ProfileStore` abstracts the names in DynamoDB.
 - `Note` is the persisted note model.
 - `createApp()` still accepts fake dependencies, which keeps the tests independent of AWS.
 
@@ -47,6 +50,12 @@ The API routes are:
 | `POST` | `/api/notes/:id/image/confirm` | Mark an uploaded image as ready |
 | `POST` | `/api/notes/:id/image/fail` | Mark an image upload as failed |
 | `DELETE` | `/api/notes/:id` | Delete a note and its image |
+| `POST` | `/api/auth/register` | Create an account, optionally with a name |
+| `POST` | `/api/auth/login` | Log in; an account without a name gets one |
+| `GET` | `/api/auth/me` | Show who is logged in |
+| `POST` | `/api/auth/logout` | Clear the login cookie |
+| `GET` | `/api/profile` | Show your own name and email |
+| `PATCH` | `/api/profile` | Change your name |
 
 ### Image lifecycle
 
@@ -78,6 +87,14 @@ The DynamoDB table keeps `id` as its primary key and has a global secondary inde
 `api/src/aws.ts` uses `QueryCommand` against this index instead of scanning the entire table. Queries are user-scoped and request newest notes first with `ScanIndexForward: false`.
 
 The LocalStack table is created by `localstack/init.sh`.
+
+### Unique names
+
+The `profiles` table holds two items per user: `user#<user id>` with the name, and `name#<normalized name>` with the user id. A key can exist only once, so two users can never hold the same name. "Frodo", "frodo" and " Frodo " have the same key.
+
+One DynamoDB transaction changes both items, each with a condition. If two requests claim a name at the same moment, one succeeds and the other gets HTTP 409. A registration with a name also creates the user in that transaction, so a taken name leaves no account behind.
+
+An account without a name gets one at login: a random free name from `api/src/name-list.ts`, then a numbered one such as "Frodo 2", and finally one with a random number.
 
 ### Thumbnail Lambda
 
@@ -125,7 +142,7 @@ npm run dev
 
 Open <http://localhost:3000>.
 
-The API uses `http://localhost:3001` by default. Create an account at `/login`; passwords are hashed with Argon2 and the API stores a short-lived JWT in an httpOnly cookie. **Log out** in the header clears it. Too many login or registration attempts get HTTP 429 with a waiting time of at most a minute. Override `TABLE_NAME`, `BUCKET_NAME`, `JWT_SECRET`, `USERS_TABLE_NAME`, `TRUST_PROXY_HOPS`, or the AWS and CORS environment variables documented in `api/src/config.ts`.
+The API uses `http://localhost:3001` by default. Create an account at `/login`, with a name if you like; passwords are hashed with Argon2 and the API stores a short-lived JWT in an httpOnly cookie. **Log out** in the header clears it. Too many login or registration attempts get HTTP 429 with a waiting time of at most a minute. Override `TABLE_NAME`, `BUCKET_NAME`, `JWT_SECRET`, `USERS_TABLE_NAME`, `PROFILES_TABLE_NAME`, `TRUST_PROXY_HOPS`, or the AWS and CORS environment variables documented in `api/src/config.ts`.
 
 ## Deploying The Local Thumbnail Lambda
 

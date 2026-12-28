@@ -31,6 +31,7 @@ export const config = {
   notesByUserIndexName: process.env.NOTES_BY_USER_INDEX_NAME ?? "userId-createdAt-index",
   jwtSecret: requireJwtSecret(process.env.JWT_SECRET),
   usersTableName: process.env.USERS_TABLE_NAME ?? "users",
+  profilesTableName: process.env.PROFILES_TABLE_NAME ?? "profiles",
   bucketName: process.env.BUCKET_NAME ?? "notes-images",
   corsOrigin: process.env.CORS_ORIGIN ?? "http://localhost:3000",
   trustProxyHops: parseTrustProxyHops(process.env.TRUST_PROXY_HOPS),

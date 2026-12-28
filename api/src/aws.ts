@@ -1,5 +1,8 @@
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
+  BatchGetCommand,
+  TransactWriteCommand,
+  type TransactWriteCommandInput,
   DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
@@ -18,10 +21,14 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { CleanupStorage, NoteFiles, StoredFile } from "./cleanup.js";
 import { config } from "./config.js";
-import { newUserCondition, noteCondition } from "./conditions.js";
+import { cancellationReasons, currentNameCondition, nameOwnerCondition, newProfileItemCondition, newUserCondition, noteCondition } from "./conditions.js";
 import { isMissingObject, s3Warning } from "./s3-errors.js";
 import { thumbnailKey } from "./thumbnails.js";
-import { EmailTakenError, VersionConflictError, type ImageStorage, type ImageType, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
+import { sendWithConflictRetry } from "./transactions.js";
+import {
+  EmailTakenError, NameTakenError, ProfileChangedError, VersionConflictError,
+  type ImageStorage, type ImageType, type Note, type NoteStore, type Profile, type ProfileStore, type User, type UserStore, type WriteCondition,
+} from "./types.js";
 
 // LocalStack accepts any credentials; real AWS uses the default provider chain
 // (env vars, shared config, or the IAM role of the ECS task / Lambda).
@@ -97,9 +104,103 @@ export class DynamoUserStore implements UserStore {
 
   async put(user: User): Promise<void> {
     try {
-      await this.doc.send(new PutCommand({ TableName: config.usersTableName, Item: user, ...newUserCondition() }));
+      const command = new PutCommand({ TableName: config.usersTableName, Item: user, ...newUserCondition() });
+      await sendWithConflictRetry((c: PutCommand) => this.doc.send(c), command);
     } catch (error) {
-      if ((error as { name?: unknown } | null)?.name === "ConditionalCheckFailedException") throw new EmailTakenError();
+      if (isConditionFailed(error)) throw new EmailTakenError();
+      throw error;
+    }
+  }
+}
+
+function isConditionFailed(error: unknown) {
+  return (error as { name?: unknown } | null)?.name === "ConditionalCheckFailedException";
+}
+
+const userItemId = (userId: string) => `user#${userId}`;
+const nameItemId = (key: string) => `name#${key}`;
+
+// Two items per name: user#<id> → { userId, name, nameKey } and name#<key> → { userId }.
+// Every write is conditional, so the conditions (conditions.ts) decide who gets a name.
+export class DynamoProfileStore implements ProfileStore {
+  private readonly doc = DynamoDBDocumentClient.from(
+    new DynamoDBClient({ region: config.region, ...localOnly }),
+    { marshallOptions: { removeUndefinedValues: true } },
+  );
+  private readonly table = config.profilesTableName;
+
+  private userItem(profile: Profile) {
+    return { id: userItemId(profile.userId), userId: profile.userId, name: profile.name, nameKey: profile.nameKey };
+  }
+
+  private nameItem(profile: Profile) {
+    return { id: nameItemId(profile.nameKey), userId: profile.userId };
+  }
+
+  private transact(items: NonNullable<TransactWriteCommandInput["TransactItems"]>) {
+    return sendWithConflictRetry((c: TransactWriteCommand) => this.doc.send(c), new TransactWriteCommand({ TransactItems: items }));
+  }
+
+  async get(userId: string): Promise<Profile | undefined> {
+    const res = await this.doc.send(new GetCommand({ TableName: this.table, Key: { id: userItemId(userId) }, ConsistentRead: true }));
+    if (!res.Item) return undefined;
+    const { name, nameKey } = res.Item as { name: string; nameKey: string };
+    return { userId, name, nameKey };
+  }
+
+  // Keys left in UnprocessedKeys count as taken.
+  async freeKeys(keys: string[]): Promise<Set<string>> {
+    const free = new Set<string>();
+    for (let start = 0; start < keys.length; start += 100) {
+      const chunk = [...new Set(keys.slice(start, start + 100))];
+      const res = await this.doc.send(new BatchGetCommand({
+        RequestItems: { [this.table]: { Keys: chunk.map((key) => ({ id: nameItemId(key) })), ConsistentRead: true, ProjectionExpression: "#id", ExpressionAttributeNames: { "#id": "id" } } },
+      }));
+      const found = new Set((res.Responses?.[this.table] ?? []).map((item) => item.id as string));
+      const unprocessed = new Set((res.UnprocessedKeys?.[this.table]?.Keys ?? []).map((key) => key.id as string));
+      for (const key of chunk) if (!found.has(nameItemId(key)) && !unprocessed.has(nameItemId(key))) free.add(key);
+    }
+    return free;
+  }
+
+  async createUserWithName(user: User, profile: Profile): Promise<void> {
+    try {
+      await this.transact([
+        { Put: { TableName: config.usersTableName, Item: user, ...newUserCondition() } },
+        { Put: { TableName: this.table, Item: this.userItem(profile), ...newProfileItemCondition() } },
+        { Put: { TableName: this.table, Item: this.nameItem(profile), ...newProfileItemCondition() } },
+      ]);
+    } catch (error) {
+      const failed = cancellationReasons(error)?.conditionFailed ?? [];
+      if (failed.includes(0)) throw new EmailTakenError();
+      if (failed.includes(2)) throw new NameTakenError();
+      throw error;
+    }
+  }
+
+  async claim(next: Profile, previous: Profile | undefined): Promise<void> {
+    // Only the case changes: the name item stays, so one conditional Put is enough.
+    if (previous && previous.nameKey === next.nameKey) {
+      try {
+        const command = new PutCommand({ TableName: this.table, Item: this.userItem(next), ...currentNameCondition(previous.nameKey) });
+        await sendWithConflictRetry((c: PutCommand) => this.doc.send(c), command);
+      } catch (error) {
+        if (isConditionFailed(error)) throw new ProfileChangedError();
+        throw error;
+      }
+      return;
+    }
+    const items: NonNullable<TransactWriteCommandInput["TransactItems"]> = [
+      { Put: { TableName: this.table, Item: this.userItem(next), ...(previous ? currentNameCondition(previous.nameKey) : newProfileItemCondition()) } },
+      { Put: { TableName: this.table, Item: this.nameItem(next), ...newProfileItemCondition() } },
+    ];
+    if (previous) items.push({ Delete: { TableName: this.table, Key: { id: nameItemId(previous.nameKey) }, ...nameOwnerCondition(next.userId) } });
+    try {
+      await this.transact(items);
+    } catch (error) {
+      const failed = cancellationReasons(error)?.conditionFailed ?? [];
+      if (failed.includes(0) || failed.includes(2)) throw new ProfileChangedError();
+      if (failed.includes(1)) throw new NameTakenError();
       throw error;
     }
   }

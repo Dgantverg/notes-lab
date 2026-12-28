@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { INestApplication } from "@nestjs/common";
 import { createApp } from "./app.js";
 import { thumbnailKey } from "./thumbnails.js";
-import { EmailTakenError, VersionConflictError, type ImageStorage, type Note, type NoteStore, type User, type UserStore, type WriteCondition } from "./types.js";
+import {
+  EmailTakenError, NameTakenError, ProfileBusyError, ProfileChangedError, VersionConflictError,
+  type ImageStorage, type Note, type NoteStore, type Profile, type ProfileStore, type User, type UserStore, type WriteCondition,
+} from "./types.js";
+import { NAME_LIST } from "./name-list.js";
+import { MAX_NAME_ROUNDS, nameCandidates, nameKey } from "./names.js";
 
 // In-memory fakes: tests need neither AWS nor LocalStack.
 // Like DynamoDB, the notes fake hands out copies and checks the same condition as noteCondition().
@@ -60,10 +65,52 @@ class FakeImages implements ImageStorage {
 // Like newUserCondition(): creating a user with an existing email fails.
 class MemoryUsers implements UserStore {
   items = new Map<string, User>();
+  putError?: Error; // put fails like DynamoDB after its retries
   async getByEmail(email: string) { return this.items.get(email); }
   async put(user: User) {
+    if (this.putError) throw this.putError;
     if (this.items.has(user.email)) throw new EmailTakenError();
     this.items.set(user.email, user);
+  }
+}
+
+// Like the DynamoDB transactions: each write checks its conditions and changes everything or nothing.
+class MemoryProfiles implements ProfileStore {
+  byUser = new Map<string, Profile>();
+  byName = new Map<string, string>();
+  claims: string[] = [];
+  failure?: Error; // every call fails like a database error
+  beforeWrite?: (next: Profile) => void; // may throw or change the items before the conditions are checked
+  holdClaims = 0; // claims wait until this many have arrived, so their reads happen before any write
+  private waiting: (() => void)[] = [];
+  constructor(private readonly users: MemoryUsers) {}
+  private fail() { if (this.failure) throw this.failure; }
+  private set(profile: Profile) { this.byUser.set(profile.userId, { ...profile }); this.byName.set(profile.nameKey, profile.userId); }
+  async get(userId: string) { this.fail(); const p = this.byUser.get(userId); return p && { ...p }; }
+  async freeKeys(keys: string[]) { this.fail(); return new Set(keys.filter((key) => !this.byName.has(key))); }
+  async createUserWithName(user: User, profile: Profile) {
+    this.fail();
+    this.beforeWrite?.(profile);
+    if (this.users.items.has(user.email)) throw new EmailTakenError();
+    if (this.byName.has(profile.nameKey)) throw new NameTakenError();
+    this.users.items.set(user.email, user);
+    this.set(profile);
+  }
+  async claim(next: Profile, previous: Profile | undefined) {
+    if (this.holdClaims > 0) {
+      await new Promise<void>((resolve) => {
+        this.waiting.push(resolve);
+        if (this.waiting.length === this.holdClaims) { this.holdClaims = 0; this.waiting.splice(0).forEach((r) => r()); }
+      });
+    }
+    this.fail();
+    this.claims.push(next.name);
+    this.beforeWrite?.(next);
+    const stored = this.byUser.get(next.userId);
+    if (previous ? stored?.nameKey !== previous.nameKey : stored) throw new ProfileChangedError();
+    if (next.nameKey !== previous?.nameKey && this.byName.has(next.nameKey)) throw new NameTakenError();
+    if (previous && previous.nameKey !== next.nameKey) this.byName.delete(previous.nameKey);
+    this.set(next);
   }
 }
 
@@ -80,7 +127,7 @@ describe("notes API", () => {
     users = new MemoryUsers();
     await users.put({ id: "user-1", email: "one@example.com", passwordHash: await argon2.hash("password-one") });
     await users.put({ id: "user-2", email: "two@example.com", passwordHash: await argon2.hash("password-two") });
-    app = await createApp({ notes, images, users, corsOrigin: "http://localhost:3000", jwtSecret: "test-secret" });
+    app = await createApp({ notes, images, users, profiles: new MemoryProfiles(users), corsOrigin: "http://localhost:3000", jwtSecret: "test-secret" });
     client = request.agent(app.getHttpServer());
     await client.post("/api/auth/login").send({ email: "one@example.com", password: "password-one" });
   });
@@ -756,7 +803,7 @@ describe("login protection", () => {
 
   const build = async (trustProxyHops?: number) => {
     app = await createApp({
-      notes: new MemoryNotes(), images: new FakeImages(), users, corsOrigin: "http://localhost:3000", jwtSecret: "test-secret",
+      notes: new MemoryNotes(), images: new FakeImages(), users, profiles: new MemoryProfiles(users), corsOrigin: "http://localhost:3000", jwtSecret: "test-secret",
       trustProxyHops, now: () => clock,
     });
   };
@@ -995,5 +1042,214 @@ describe("login protection", () => {
     const tampered = await request(app.getHttpServer()).post("/api/auth/logout").set("Authorization", "Bearer tampered");
     expect(tampered.status).toBe(401);
     expect(setCookie(tampered)).toEqual([]);
+  });
+});
+
+describe("profiles", () => {
+  let users: MemoryUsers;
+  let profiles: MemoryProfiles;
+  let app: INestApplication;
+  let random: () => number;
+  const hash = argon2.hash("password-one");
+
+  beforeEach(async () => {
+    users = new MemoryUsers();
+    profiles = new MemoryProfiles(users);
+    random = () => 0;
+    for (const n of ["one", "two"]) await users.put({ id: `user-${n}`, email: `${n}@example.com`, passwordHash: await hash });
+    app = await createApp({
+      notes: new MemoryNotes(), images: new FakeImages(), users, profiles, corsOrigin: "http://localhost:3000", jwtSecret: "test-secret",
+      random: () => random(),
+    });
+  });
+
+  afterEach(async () => { await app.close(); });
+
+  const server = () => app.getHttpServer();
+  const register = (email: string, name?: unknown) => request(server()).post("/api/auth/register").send({ email, password: "password-one", name });
+  const agent = async (email = "one@example.com") => {
+    const client = request.agent(server());
+    const res = await client.post("/api/auth/login").send({ email, password: "password-one" });
+    return Object.assign(client, { loginStatus: res.status });
+  };
+  const nameOf = async (client: ReturnType<typeof request.agent>) => (await client.get("/api/profile")).body.name;
+  const take = (name: string, userId = "someone-else") => profiles.byName.set(nameKey(name), userId);
+  const setName = (userId: string, name: string) => { profiles.byUser.set(userId, { userId, name, nameKey: nameKey(name) }); take(name, userId); };
+
+  it("registers with a name in one step and answers 409 without an account for a taken name", async () => {
+    const res = await register("new@example.com", "  Frodo   Baggins ");
+    expect(res.status).toBe(201);
+    const id = res.body.user.id;
+    expect(profiles.byUser.get(id)).toEqual({ userId: id, name: "Frodo Baggins", nameKey: "frodo baggins" });
+    expect(profiles.byName.get("frodo baggins")).toBe(id);
+    const taken = await register("other@example.com", "frodo baggins");
+    expect([taken.status, taken.body.message]).toEqual([409, "This name is already taken."]);
+    expect(users.items.has("other@example.com")).toBe(false);
+    expect(profiles.byUser.size).toBe(1);
+  });
+
+  it("answers 401 Unable to create account when both the email and the name are taken", async () => {
+    setName("user-one", "Frodo");
+    const res = await register("one@example.com", "Frodo");
+    expect([res.status, res.body.message]).toEqual([401, "Unable to create account"]);
+  });
+
+  it("registers without a name exactly as before", async () => {
+    const res = await register("new@example.com");
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({ user: { id: expect.any(String), email: "new@example.com" } });
+    expect(users.items.has("new@example.com")).toBe(true);
+    expect(profiles.byUser.size).toBe(0);
+    expect((await register("new@example.com")).body.message).toBe("Unable to create account");
+  });
+
+  it("answers 400 for an invalid name at registration and on PATCH, without counting an attempt", async () => {
+    for (const name of ["A", "You", "Fro\u200Bdo", "<b>x</b>", 42, "a".repeat(201), "\u3164\u3164"]) {
+      const res = await register("new@example.com", name);
+      expect(res.status).toBe(400);
+      expect(res.body.details[0]).toMatch(/^name: /);
+    }
+    expect((await register("new@example.com", "Valid Name")).status).toBe(201);
+    const client = await agent();
+    const before = await nameOf(client);
+    for (const body of [{ name: "Unnamed user" }, {}, { name: "Good Name", email: "x@example.com" }]) {
+      expect((await client.patch("/api/profile").send(body)).status).toBe(400);
+    }
+    expect(await nameOf(client)).toBe(before);
+  });
+
+  it("answers a readable 409, not 500, when name changes keep conflicting at registration or on PATCH", async () => {
+    const client = await agent();
+    profiles.beforeWrite = () => { throw new ProfileBusyError(); };
+    const busy = "Too many changes at the same moment. Try again.";
+    const registered = await register("new@example.com", "Somebody");
+    expect([registered.status, registered.body.message]).toEqual([409, busy]);
+    const patched = await client.patch("/api/profile").send({ name: "Somebody" });
+    expect([patched.status, patched.body.message]).toEqual([409, busy]);
+    // A single conditional Put (TransactionConflictException) ends the same way: registration without a name.
+    users.putError = new ProfileBusyError();
+    const plain = await register("plain@example.com");
+    expect([plain.status, plain.body.message]).toEqual([409, busy]);
+    expect(users.items.has("plain@example.com")).toBe(false);
+  });
+
+  it("gives an account without a name a random free name from the list at login and never changes it later", async () => {
+    take("Frodo");
+    random = () => 0.5;
+    const client = await agent();
+    const expected = NAME_LIST.filter((n) => n !== "Frodo")[29]!;
+    expect(await nameOf(client)).toBe(expected);
+    expect(profiles.byName.get(nameKey(expected))).toBe("user-one");
+    random = () => 0.99;
+    await agent();
+    expect(await nameOf(client)).toBe(expected);
+    expect(profiles.claims).toEqual([expected]);
+  });
+
+  it("gives Frodo 2 when every name in the list is taken", async () => {
+    for (const name of NAME_LIST) take(name);
+    expect(await nameOf(await agent())).toBe("Frodo 2");
+  });
+
+  it("tries another name at login when the chosen one is taken or keeps conflicting", async () => {
+    let calls = 0;
+    profiles.beforeWrite = (next) => {
+      calls++;
+      if (calls === 1) take(next.name);
+      if (calls === 2) throw new ProfileBusyError();
+    };
+    const client = await agent();
+    expect(client.loginStatus).toBe(201);
+    expect(profiles.claims).toEqual(["Frodo", "Samwise", "Merry"]);
+    expect(await nameOf(client)).toBe("Merry");
+  });
+
+  it("gives a random number when the list and its numbered names are used up, after few reads", async () => {
+    for (let round = 1; round <= MAX_NAME_ROUNDS; round++) for (const name of nameCandidates(round)) take(name);
+    const reads = vi.spyOn(profiles, "freeKeys");
+    let n = 0;
+    random = () => [0, 0, 0, 0.999999, 0.999999][n++]!; // the first one is for the full list
+    take("Frodo 1000"); // the first random name is taken too
+    const client = await agent();
+    expect(await nameOf(client)).toBe("Glóin 999999");
+    expect(profiles.claims).toEqual(["Frodo 1000", "Glóin 999999"]);
+    expect(reads).toHaveBeenCalledTimes(MAX_NAME_ROUNDS);
+  });
+
+  it("logs in without a name when every claim is lost, stops after the limit and tries again at the next login", async () => {
+    profiles.beforeWrite = () => { throw new NameTakenError(); };
+    const client = await agent();
+    expect(client.loginStatus).toBe(201);
+    expect(profiles.claims).toHaveLength(5);
+    expect(new Set(profiles.claims).size).toBe(5);
+    expect(await nameOf(client)).toBeNull();
+    profiles.beforeWrite = undefined;
+    await agent();
+    expect(await nameOf(client)).toBe("Frodo");
+  });
+
+  it("fails the login without a cookie when the database fails while choosing a name", async () => {
+    profiles.failure = new Error("DynamoDB down");
+    const res = await request(server()).post("/api/auth/login").send({ email: "one@example.com", password: "password-one" });
+    expect(res.status).toBe(500);
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("gives two simultaneous logins of a new account the same saved name", async () => {
+    let n = 0;
+    random = () => (n++ % 2 === 0 ? 0 : 0.999);
+    profiles.holdClaims = 2;
+    const [a, b] = await Promise.all([agent(), agent()]);
+    expect([a.loginStatus, b.loginStatus]).toEqual([201, 201]);
+    expect(new Set(profiles.claims)).toEqual(new Set(["Frodo", "Glóin"]));
+    const name = await nameOf(a);
+    expect(await nameOf(b)).toBe(name);
+    expect([...profiles.byName.values()]).toEqual(["user-one"]);
+  });
+
+  it("gives a name to exactly one of two users claiming it at the same moment", async () => {
+    const [one, two] = [await agent(), await agent("two@example.com")];
+    profiles.holdClaims = 2;
+    const results = await Promise.all([one, two].map((c) => c.patch("/api/profile").send({ name: "Gandalf the Grey" })));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(results.find((r) => r.status === 409)!.body.message).toBe("This name is already taken.");
+    expect([await nameOf(one), await nameOf(two)].filter((name) => name === "Gandalf the Grey")).toHaveLength(1);
+  });
+
+  it("frees the old name after a change so another user can take it", async () => {
+    const [one, two] = [await agent(), await agent("two@example.com")];
+    const old = await nameOf(one);
+    expect((await one.patch("/api/profile").send({ name: "Strider" })).body).toEqual({ name: "Strider", email: "one@example.com" });
+    expect(profiles.byName.has(nameKey(old))).toBe(false);
+    expect((await two.patch("/api/profile").send({ name: old })).status).toBe(200);
+    expect(await nameOf(two)).toBe(old);
+    expect((await two.patch("/api/profile").send({ name: "strider" })).status).toBe(409);
+  });
+
+  it("changes only the case of a name without freeing it", async () => {
+    const [one, two] = [await agent(), await agent("two@example.com")];
+    await one.patch("/api/profile").send({ name: "strider" });
+    expect((await one.patch("/api/profile").send({ name: "Strider" })).status).toBe(200);
+    expect(await nameOf(one)).toBe("Strider");
+    expect(profiles.byName.get("strider")).toBe("user-one");
+    expect((await two.patch("/api/profile").send({ name: "STRIDER" })).status).toBe(409);
+  });
+
+  it("returns only the logged-in user's own name and email and requires a login", async () => {
+    expect((await request(server()).get("/api/profile")).status).toBe(401);
+    expect((await request(server()).patch("/api/profile").send({ name: "Strider" })).status).toBe(401);
+    setName("user-one", "Strider");
+    expect((await (await agent()).get("/api/profile")).body).toEqual({ name: "Strider", email: "one@example.com" });
+  });
+
+  it("never lets one user read or change another user's profile", async () => {
+    setName("user-two", "Arwen Two");
+    const one = await agent();
+    const own = await nameOf(one);
+    expect((await one.get("/api/profile?userId=user-two")).body).toEqual({ name: own, email: "one@example.com" });
+    expect((await one.get("/api/profile/user-two")).status).toBe(404);
+    expect((await one.patch("/api/profile").send({ name: "Hacked", userId: "user-two" })).status).toBe(400);
+    expect((await one.patch("/api/profile/user-two").send({ name: "Hacked" })).status).toBe(404);
+    expect(profiles.byUser.get("user-two")!.name).toBe("Arwen Two");
   });
 });
