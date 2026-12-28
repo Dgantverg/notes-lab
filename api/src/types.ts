@@ -48,6 +48,30 @@ export interface UserStore {
   put(user: User): Promise<void>; // creates the user; throws EmailTakenError if the email exists
 }
 
+// Stored in the profiles table as user#<userId>; name#<nameKey> holds the userId.
+export interface Profile {
+  userId: string;
+  name: string; // normalized
+  nameKey: string; // nameKey(name)
+}
+
+// The name belongs to another user.
+export class NameTakenError extends Error {}
+// The stored profile is no longer the one that was read (another request changed it).
+export class ProfileChangedError extends Error {}
+// Transaction conflicts kept happening after the fixed number of retries.
+export class ProfileBusyError extends Error {}
+
+// When several errors apply, a failed condition beats ProfileBusyError, EmailTakenError beats
+// NameTakenError, and ProfileChangedError beats NameTakenError.
+export interface ProfileStore {
+  get(userId: string): Promise<Profile | undefined>; // strongly consistent
+  freeKeys(keys: string[]): Promise<Set<string>>; // the name keys nobody holds
+  createUserWithName(user: User, profile: Profile): Promise<void>; // all or nothing
+  // previous undefined: the user must have no profile yet. Otherwise the stored key must still be previous.nameKey.
+  claim(next: Profile, previous: Profile | undefined): Promise<void>;
+}
+
 export interface ImageStorage {
   uploadUrl(key: string, contentType: ImageType): Promise<string>;
   downloadUrl(key: string): Promise<string>;
@@ -62,8 +86,10 @@ export interface Deps {
   notes: NoteStore;
   images: ImageStorage;
   users: UserStore;
+  profiles: ProfileStore;
   corsOrigin: string;
   jwtSecret: string;
   trustProxyHops?: number; // proxies whose X-Forwarded-For is trusted; default 0
   now?: () => number; // clock for the attempt limits; default Date.now
+  random?: () => number; // picks the automatic name; default Math.random (not a security value)
 }

@@ -62,4 +62,16 @@ img, input[type="file"] { max-width: 100%; }
   padding: 0.5rem 0.65rem; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink);
 }
 .auth-form .error { margin: 0; overflow-wrap: anywhere; }
+.hint { color: var(--muted); font-size: 0.85rem; }
+
+/* Header link and profile page. */
+.profile-link { color: var(--ink); overflow-wrap: anywhere; }
+.profile-name { display: grid; gap: 0.6rem; margin: 1rem 0; }
+.profile-name label { display: grid; gap: 0.25rem; color: var(--muted); font-size: 0.9rem; }
+.profile-name input {
+  padding: 0.5rem 0.65rem; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink);
+}
+.profile-name .error { margin: 0; overflow-wrap: anywhere; }
+.profile-email { display: grid; gap: 0.25rem; margin: 0 0 1.5rem; overflow-wrap: anywhere; }
+.profile-notes { font-size: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

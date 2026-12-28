@@ -33,6 +33,8 @@ import { IMAGE_TYPES, VersionConflictError, type Deps, type ImageStatus, type Im
 import { describeError } from "./s3-errors.js";
 import { thumbnailKey } from "./thumbnails.js";
 import { AuthService, normalizeEmail, sessionCookie, tokenFromRequest, type AuthenticatedUser } from "./auth.js";
+import { isValidName, NAME_INPUT_MAX, NAME_RULES, normalizeName } from "./names.js";
+import { ProfileService } from "./profiles.js";
 import { ACCOUNT_LIMIT, ADDRESS_LIMIT, addressKey, AttemptLimiter, MAX_ENTRIES, WINDOW_MS } from "./rate-limit.js";
 
 const NOTES = Symbol("NOTES");
@@ -54,6 +56,9 @@ const VERSION_CONFLICT = "This note was changed by another request. Reload it an
 const IMAGE_NOT_UPLOADED = "The image file has not been uploaded yet.";
 const IMAGE_CHECK_FAILED = "Could not check the uploaded image. Try again later.";
 const authSchema = z.object({ email: z.string().max(254).email(), password: z.string().min(8).max(200) });
+const nameSchema = z.string().max(NAME_INPUT_MAX).transform(normalizeName).refine(isValidName, NAME_RULES);
+const registerSchema = authSchema.extend({ name: nameSchema.optional() });
+const profileSchema = z.object({ name: nameSchema }).strict();
 type AuthRequest = Request & { user?: AuthenticatedUser };
 
 @Injectable()
@@ -255,6 +260,7 @@ class AuthController {
   constructor(
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(LIMITS) private readonly limits: Limits,
+    @Inject(ProfileService) private readonly profiles: ProfileService,
   ) {}
 
   // Counts every attempt with valid input, before any hashing. Synchronous, so parallel requests
@@ -270,9 +276,9 @@ class AuthController {
 
   @Post("register")
   async register(@Body() body: unknown, @Req() request: Request) {
-    const { email, password } = parse(authSchema, body);
+    const { email, password, name } = parse(registerSchema, body);
     this.countAttempt(request, email);
-    return { user: await this.auth.register(email, password) };
+    return { user: await this.auth.register(email, password, name) };
   }
 
   @Post("login")
@@ -282,6 +288,8 @@ class AuthController {
     const user = await this.auth.login(email, password);
     // Only the account counter: clearing the address counter would let an attacker reset it with their own account.
     this.limits.account.clear(normalizeEmail(email));
+    // A database error fails the login before the cookie is set.
+    await this.profiles.ensureName(user.id);
     const token = await this.auth.issueToken(user);
     request.res?.setHeader("Set-Cookie", sessionCookie(token, 900));
     return { user };
@@ -313,16 +321,29 @@ class NotesController {
   @Delete("api/notes/:id") @UseGuards(AuthGuard) @HttpCode(HttpStatus.NO_CONTENT) async remove(@Req() request: AuthRequest, @Param("id") id: string) { await this.service.remove(this.user(request), id); }
 }
 
+// Only request.user: no route takes a user id, so nobody reads or changes another user's profile.
+@Controller("api/profile")
+class ProfileController {
+  constructor(@Inject(ProfileService) private readonly service: ProfileService) {}
+
+  @Get() @UseGuards(AuthGuard) get(@Req() request: AuthRequest) { return this.service.get(request.user!); }
+  @Patch() @UseGuards(AuthGuard) update(@Req() request: AuthRequest, @Body() body: unknown) {
+    const { name } = parse(profileSchema, body ?? {});
+    return this.service.rename(request.user!, name);
+  }
+}
+
 @Module({})
 class NotesModule {
   static register(deps: Deps): DynamicModule {
     return {
       module: NotesModule,
-      controllers: [NotesController, AuthController],
+      controllers: [NotesController, AuthController, ProfileController],
       providers: [
         NotesService,
         AuthGuard,
-        { provide: AuthService, useFactory: () => new AuthService(deps.users, deps.jwtSecret) },
+        { provide: AuthService, useFactory: () => new AuthService(deps.users, deps.jwtSecret, deps.profiles) },
+        { provide: ProfileService, useFactory: () => new ProfileService(deps.profiles, deps.random ?? Math.random) },
         { provide: NOTES, useValue: deps.notes },
         { provide: IMAGES, useValue: deps.images },
         // Fresh counters for every app, so every test starts at zero.

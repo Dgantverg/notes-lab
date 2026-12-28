@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
-import { authErrorMessage, errorMessage, filterNotes, useNotesStore, type NoteDto } from "./notes";
+import { authErrorMessage, errorMessage, filterNotes, nameErrorMessage, useNotesStore, type NoteDto } from "./notes";
 
 const fetchMock = vi.fn();
 
@@ -472,6 +472,171 @@ describe("useNotesStore", () => {
     expect(second.notes).toEqual(notes);
     expect(second.error).toBe("Refresh failed");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // Like ofetch's FetchError for an API error: the status and the parsed body in data.
+  const apiError = (status: number, data: unknown) => Object.assign(new Error(`[PATCH] http://api.test: ${status}`), { statusCode: status, data });
+  const RULES = "Use 2 to 40 letters, digits, spaces or . ' - _, with at least one letter.";
+
+  it("sends the name at registration only when one is typed", async () => {
+    const store = useNotesStore();
+    const creds = { email: "one@example.com", password: "password-one" };
+    for (const name of [undefined, "", "   "]) {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValue({ user: { id: "u1" } });
+      await expect(store.login(creds.email, creds.password, true, name)).resolves.toBe(true);
+      expect(fetchMock).toHaveBeenNthCalledWith(1, "http://api.test/api/auth/register", { method: "POST", body: creds, credentials: "include" });
+    }
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue({ user: { id: "u1" } });
+    await store.login(creds.email, creds.password, true, " Frodo ");
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "http://api.test/api/auth/register", { method: "POST", body: { ...creds, name: " Frodo " }, credentials: "include" });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "http://api.test/api/auth/login", { method: "POST", body: creds, credentials: "include" });
+    // A plain login never sends a name.
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue({ user: { id: "u1" } });
+    await store.login(creds.email, creds.password, false, "Frodo");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("http://api.test/api/auth/login", { method: "POST", body: creds, credentials: "include" });
+  });
+
+  it("shows readable messages for a taken or invalid name", async () => {
+    const taken = apiError(409, { statusCode: 409, message: "This name is already taken." });
+    const invalid = apiError(400, { error: "Invalid request", details: [`name: ${RULES}`] });
+    expect(nameErrorMessage(taken)).toBe("This name is already taken.");
+    expect(nameErrorMessage(apiError(409, undefined))).toBe("This name is already taken.");
+    expect(nameErrorMessage(invalid)).toBe(RULES);
+    expect(nameErrorMessage(apiError(400, { details: ["email: Invalid email"] }))).toBeUndefined();
+    expect(nameErrorMessage(new Error("network"))).toBeUndefined();
+    expect(authErrorMessage(taken)).toBe("This name is already taken.");
+    expect(authErrorMessage(invalid)).toBe(RULES);
+
+    const store = useNotesStore();
+    fetchMock.mockRejectedValueOnce(taken);
+    await expect(store.login("one@example.com", "password-one", true, "Frodo")).resolves.toBe(false);
+    expect(store.error).toBe("This name is already taken.");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockRejectedValueOnce(invalid);
+    await store.login("one@example.com", "password-one", true, "!!");
+    expect(store.error).toBe(RULES);
+  });
+
+  it("loads the profile once per user, only when logged in, and clears it on logout or another login", async () => {
+    const store = useNotesStore();
+    const profileCalls = () => fetchMock.mock.calls.filter(([url]) => url === "http://api.test/api/profile").length;
+
+    // Not logged in: nothing is loaded.
+    await store.ensureProfile();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce({ user: { id: "u1" } });
+    await store.login("one@example.com", "password-one", false);
+    fetchMock.mockResolvedValueOnce({ name: "Frodo", email: "one@example.com" });
+    await Promise.all([store.ensureProfile(), store.ensureProfile()]);
+    await store.ensureProfile();
+    expect(profileCalls()).toBe(1);
+    expect(fetchMock).toHaveBeenLastCalledWith("http://api.test/api/profile", { credentials: "include" });
+    expect(store.profile).toEqual({ userId: "u1", name: "Frodo", email: "one@example.com" });
+
+    // A failed load never throws, and the next call tries again.
+    store.profile = undefined;
+    fetchMock.mockRejectedValueOnce(new Error("Server error"));
+    await expect(store.ensureProfile()).resolves.toBeUndefined();
+    expect(store.profile).toBeUndefined();
+
+    fetchMock.mockResolvedValueOnce({ name: "Frodo", email: "one@example.com" });
+    await store.ensureProfile();
+    store.nameError = "old";
+    fetchMock.mockResolvedValueOnce(undefined);
+    await store.logout();
+    expect([store.profile, store.nameError]).toEqual([undefined, null]);
+    await store.ensureProfile();
+    expect(profileCalls()).toBe(3);
+
+    // Another login clears the profile; the next user gets their own.
+    fetchMock.mockResolvedValueOnce({ user: { id: "u1" } });
+    await store.login("one@example.com", "password-one", false);
+    fetchMock.mockResolvedValueOnce({ name: "Frodo", email: "one@example.com" });
+    await store.ensureProfile();
+    fetchMock.mockResolvedValueOnce({ user: { id: "u2" } });
+    await store.login("two@example.com", "password-two", false);
+    expect(store.profile).toBeUndefined();
+
+    // A check that finds another user from another tab clears it and loads the new one.
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce({ user: { id: "u3" } })
+      .mockResolvedValueOnce(notes)
+      .mockResolvedValueOnce({ name: "Arwen", email: "three@example.com" });
+    store.profile = { userId: "u2", name: "Samwise", email: "two@example.com" };
+    store.nameError = "old";
+    await store.checkLogin();
+    await vi.waitFor(() => expect(store.profile).toEqual({ userId: "u3", name: "Arwen", email: "three@example.com" }));
+    expect(store.nameError).toBeNull();
+    expect(store.notes).toEqual(notes);
+  });
+
+  it("ignores a profile response that arrives after another user signed in", async () => {
+    const store = useNotesStore();
+    fetchMock.mockResolvedValueOnce({ user: { id: "u1" } });
+    await store.login("one@example.com", "password-one", false);
+
+    let answer!: (value: unknown) => void;
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const loading = store.loadProfile();
+    fetchMock.mockResolvedValueOnce({ user: { id: "u2" } });
+    await store.login("two@example.com", "password-two", false);
+    answer({ name: "Frodo", email: "one@example.com" });
+    await loading;
+    expect(store.profile).toBeUndefined();
+
+    // The same for a name that is saved while someone else signs in.
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const saving = store.saveName("Strider");
+    fetchMock.mockResolvedValueOnce({ user: { id: "u3" } });
+    await store.login("three@example.com", "password-three", false);
+    answer({ name: "Strider", email: "two@example.com" });
+    await expect(saving).resolves.toBe(false);
+    expect(store.profile).toBeUndefined();
+  });
+
+  it("saves a new name and keeps the profile unchanged when saving fails", async () => {
+    const store = useNotesStore();
+    fetchMock.mockResolvedValueOnce({ user: { id: "u1" } });
+    await store.login("one@example.com", "password-one", false);
+    const before = { userId: "u1", name: "Frodo", email: "one@example.com" };
+    store.profile = { ...before };
+
+    fetchMock.mockResolvedValueOnce({ name: "Strider", email: "one@example.com" });
+    await expect(store.saveName("Strider")).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenLastCalledWith("http://api.test/api/profile", { method: "PATCH", credentials: "include", body: { name: "Strider" } });
+    expect(store.profile).toEqual({ ...before, name: "Strider" });
+    expect(store.nameError).toBeNull();
+    expect(store.busy).toBe(false);
+
+    store.profile = { ...before };
+    const failures: [unknown, string][] = [
+      [apiError(409, { message: "This name is already taken." }), "This name is already taken."],
+      [apiError(409, { message: "Too many changes at the same moment. Try again." }), "Too many changes at the same moment. Try again."],
+      [apiError(400, { details: [`name: ${RULES}`] }), RULES],
+      // Every other failure, such as a network error or a server error, still reads well.
+      [Object.assign(new Error("[PATCH] http://api.test/api/profile: <no response> Failed to fetch"), {}), "Could not save the name. Try again."],
+      [apiError(500, { message: "Internal server error" }), "Could not save the name. Try again."],
+    ];
+    for (const [failure, message] of failures) {
+      fetchMock.mockRejectedValueOnce(failure);
+      await expect(store.saveName("Gandalf")).resolves.toBe(false);
+      expect(store.nameError).toBe(message);
+      expect(store.profile).toEqual(before);
+      expect(store.busy).toBe(false);
+    }
+
+    // An expired login shows the existing expired bar instead of a name message.
+    fetchMock.mockRejectedValueOnce(apiError(401, { message: "Unauthorized" }));
+    await expect(store.saveName("Gandalf")).resolves.toBe(false);
+    expect(store.nameError).toBeNull();
+    expect(store.sessionExpired).toBe(true);
+    expect(store.profile).toEqual(before);
   });
 
   it("reports an update as failed when the image upload or refresh fails", async () => {

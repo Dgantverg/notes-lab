@@ -18,6 +18,10 @@ interface CreateResponse {
 
 type UserResponse = { user?: { id?: string } } | undefined;
 
+// The logged-in user's own profile (NL-25). userId says whose it is, so a late answer for another user is never shown.
+export interface Profile { userId: string | undefined; name: string | null; email: string }
+type ProfileResponse = { name?: string | null; email?: string } | undefined;
+
 type NoteInput = { title: string; body: string; image?: File };
 
 function statusOf(e: unknown): number | undefined {
@@ -31,9 +35,24 @@ export function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : "Something went wrong";
 }
 
+export const NAME_RULES = "Use 2 to 40 letters, digits, spaces or . ' - _, with at least one letter.";
+const NAME_SAVE_FAILED = "Could not save the name. Try again.";
+
+// A taken name (409, with the API's message) or an invalid name (400 for the name field). undefined for anything else.
+export function nameErrorMessage(e: unknown): string | undefined {
+  const status = statusOf(e);
+  const data = (e as { data?: { message?: unknown; details?: unknown } } | null | undefined)?.data;
+  if (status === 409) return typeof data?.message === "string" ? data.message : "This name is already taken.";
+  const details: unknown[] = Array.isArray(data?.details) ? data.details : [];
+  if (status === 400 && details.some((d) => typeof d === "string" && d.startsWith("name:"))) return NAME_RULES;
+  return undefined;
+}
+
 // 429 means too many login or registration attempts (NL-14). The API sends the wait in Retry-After,
 // which it exposes through CORS; without a usable value the message falls back to "a minute".
 export function authErrorMessage(e: unknown): string {
+  const nameMessage = nameErrorMessage(e);
+  if (nameMessage) return nameMessage;
   if (statusOf(e) === 429) {
     const err = e as { response?: { headers?: { get?: (name: string) => string | null } } } | null | undefined;
     const value = err?.response?.headers?.get?.("retry-after") ?? "";
@@ -66,6 +85,9 @@ export const useNotesStore = defineStore("notes", () => {
   const sessionExpired = ref(false);
   // Whose notes are on the page. Kept after an expired login, to notice when someone else signs in.
   const userId = ref<string>();
+  const profile = ref<Profile>();
+  const nameError = ref<string | null>(null);
+  let profileRequest: { forUser: string | undefined; promise: Promise<void> } | undefined;
 
   // Note requests go through here: a 401 means the login is gone.
   async function api<T>(url: string, opts: Parameters<typeof $fetch>[1]): Promise<T> {
@@ -113,7 +135,10 @@ export const useNotesStore = defineStore("notes", () => {
         notes.value = [];
         query.value = "";
         error.value = null;
-        await load().catch(setError);
+        clearProfile();
+        const loading = load().catch(setError);
+        loadProfile().catch(() => {});
+        await loading;
       }
       return true;
     } catch (e) {
@@ -128,6 +153,53 @@ export const useNotesStore = defineStore("notes", () => {
   async function load() {
     notes.value = await api<NoteDto[]>(`${apiBase}/api/notes`, { credentials: "include" });
     return notes.value;
+  }
+
+  function clearProfile() {
+    profile.value = undefined;
+    nameError.value = null;
+  }
+
+  // Ignores the answer if another user signed in while it was loading.
+  async function loadProfile() {
+    const forUser = userId.value;
+    const res = await api<ProfileResponse>(`${apiBase}/api/profile`, { credentials: "include" });
+    if (userId.value === forUser) profile.value = { userId: forUser, name: res?.name ?? null, email: res?.email ?? "" };
+    return profile.value;
+  }
+
+  // For the header: loads once per user, only when logged in, reuses a running request and never throws.
+  async function ensureProfile() {
+    if (authStatus.value !== "in") return;
+    if (profile.value && profile.value.userId === userId.value) return;
+    if (!profileRequest || profileRequest.forUser !== userId.value) {
+      const request = {
+        forUser: userId.value,
+        promise: loadProfile().then(() => undefined, () => undefined).finally(() => {
+          if (profileRequest === request) profileRequest = undefined;
+        }),
+      };
+      profileRequest = request;
+    }
+    await profileRequest.promise;
+  }
+
+  // Returns true if the name was saved. On failure the profile stays unchanged; a 401 shows the expired bar instead.
+  async function saveName(name: string) {
+    const forUser = userId.value;
+    busy.value = true;
+    nameError.value = null;
+    try {
+      const res = await api<ProfileResponse>(`${apiBase}/api/profile`, { method: "PATCH", credentials: "include", body: { name } });
+      if (userId.value !== forUser) return false;
+      profile.value = { userId: forUser, name: res?.name ?? null, email: res?.email ?? profile.value?.email ?? "" };
+      return true;
+    } catch (e) {
+      if (userId.value === forUser && statusOf(e) !== 401) nameError.value = nameErrorMessage(e) ?? NAME_SAVE_FAILED;
+      return false;
+    } finally {
+      busy.value = false;
+    }
   }
 
   // Counts as saved once the POST worked: a later image or refresh error still shows, but the form may clear.
@@ -206,17 +278,20 @@ export const useNotesStore = defineStore("notes", () => {
   }
 
   // Registers first if asked, then logs in. Returns true on success.
-  async function login(email: string, password: string, register: boolean) {
+  // The name is sent only if one is typed; without it the API chooses one at login.
+  async function login(email: string, password: string, register: boolean, name?: string) {
     busy.value = true;
     error.value = null;
     try {
       if (register) {
-        await $fetch(`${apiBase}/api/auth/register`, { method: "POST", body: { email, password }, credentials: "include" });
+        const body = name?.trim() ? { email, password, name } : { email, password };
+        await $fetch(`${apiBase}/api/auth/register`, { method: "POST", body, credentials: "include" });
       }
       const res = await $fetch<UserResponse>(`${apiBase}/api/auth/login`, { method: "POST", body: { email, password }, credentials: "include" });
       // After an expired login the old notes are still here, and this may be another user.
       notes.value = [];
       query.value = "";
+      clearProfile();
       userId.value = res?.user?.id;
       authStatus.value = "in";
       sessionExpired.value = false;
@@ -246,6 +321,7 @@ export const useNotesStore = defineStore("notes", () => {
     notes.value = [];
     query.value = "";
     error.value = null;
+    clearProfile();
     userId.value = undefined;
     authStatus.value = "out";
     sessionExpired.value = false;
@@ -253,7 +329,7 @@ export const useNotesStore = defineStore("notes", () => {
   }
 
   return {
-    notes, busy, error, query, filteredNotes, authStatus, sessionExpired, userId,
-    checkLogin, load, create, update, remove, login, logout,
+    notes, busy, error, query, filteredNotes, authStatus, sessionExpired, userId, profile, nameError,
+    checkLogin, load, loadProfile, ensureProfile, saveName, create, update, remove, login, logout,
   };
 });

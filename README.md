@@ -11,7 +11,7 @@ Browser (Nuxt 4, Vue 3, Pinia)
    |  3. GET /api/notes   -> API returns notes + presigned image URLs
 ```
 
-Notes need a login, and each user sees only their own. The image file never goes through the API. The API signs a short-lived URL and the browser talks to S3 directly.
+Notes need a login, and each user sees only their own. Each user also has a unique name, which they can change on their profile page. The image file never goes through the API. The API signs a short-lived URL and the browser talks to S3 directly.
 
 ## Run it
 
@@ -34,6 +34,7 @@ Open http://localhost:3000 and create an account. LocalStack loses all data when
 | `api/src/app.test.ts` | Testing with in-memory fakes and supertest |
 | `api/src/aws.ts` | AWS SDK v3, DynamoDB document client, paginated Query, conditional writes, presigned URLs, LocalStack vs real AWS |
 | `api/src/auth.ts` | Passwords hashed with Argon2, a 15-minute JWT in an httpOnly cookie |
+| `api/src/profiles.ts`, `transactions.ts` | Unique names with DynamoDB transactions, conditions and a limited retry |
 | `api/src/rate-limit.ts` | Limit on login and registration attempts, counted in memory |
 | `api/src/config.ts` | Environment-based config; one build runs locally, in Docker and on AWS |
 | `api/Dockerfile` | Multi-stage build, production-only dependencies, non-root user |
@@ -67,7 +68,7 @@ These earlier exercises are already built. Read the code to see one solution:
 
 **Read the [known limits](#known-limits) first.** This is a learning project. Login and registration are protected against repeated attempts, but other gaps remain.
 
-1. Create the resources as in `localstack/init.sh`: the notes table with its two indexes, the users and profiles tables, and an S3 bucket. Add a CORS rule for your frontend origin. If the notes table already exists, add `feed-createdAt-index` to it. The app does not use this index and the profiles table yet; NL-25 and NL-26 will.
+1. Create the resources as in `localstack/init.sh`: the notes table with its two indexes, the users and profiles tables, and an S3 bucket. Add a CORS rule for your frontend origin. If the notes table already exists, add `feed-createdAt-index` to it. The app does not use this index yet; NL-26 will.
 2. Remove `AWS_ENDPOINT_URL` and `PUBLIC_S3_ENDPOINT` from the environment. The SDK then uses real AWS.
 3. Give the API an IAM role, not access keys. Minimum permissions:
    - `dynamodb:PutItem`, `GetItem`, `DeleteItem` on the notes table
@@ -123,6 +124,9 @@ The shared configuration also requires `JWT_SECRET`, although the cleanup does n
 - Someone who keeps sending wrong passwords for an account can keep blocking its login, for at most a minute at a time.
 - Logging out clears the cookie. A copied token still works until it expires, at most 15 minutes after the login.
 - Registration refuses an email that already has an account, so it reveals that the account exists. Avoiding this needs email confirmation.
+- Registration and the profile page reveal whether a name is taken. Names are meant to be visible to all users; the email is shown only to its owner.
+- Names can imitate each other with similar letters from other alphabets, such as a Cyrillic "о" in "Frodo".
+- Names cannot contain combining marks, so many names in scripts such as Hindi or Thai are refused.
 - A user's notes are loaded all at once, without pages. Only the cleanup command scans the whole table.
 - The thumbnail Lambda cannot be deployed with this LocalStack setup, because `docker-compose.yml` starts only S3 and DynamoDB. The website does not show thumbnails yet.
 - The API tests use in-memory fakes. CI does not run the app against LocalStack.
@@ -130,6 +134,6 @@ The shared configuration also requires `JWT_SECRET`, although the cleanup does n
 ## Troubleshooting
 
 - **Browser upload fails with a CORS error:** the init script did not run. Check the LocalStack logs for "notes-lab resources created".
-- **Login returns 500:** the API cannot read the `users` table when LocalStack is stopped or initialization failed. Start LocalStack, then confirm the `notes`, `users` and `profiles` tables exist with `awslocal dynamodb list-tables` (or `aws --endpoint-url http://localhost:4566 dynamodb list-tables --region us-east-1`). The initialization script is safe to run again.
+- **Login returns 500:** the API cannot read the `users` or `profiles` table when LocalStack is stopped or initialization failed. Start LocalStack, then confirm that the `notes`, `users` and `profiles` tables exist with `awslocal dynamodb list-tables` (or `aws --endpoint-url http://localhost:4566 dynamodb list-tables --region us-east-1`). The initialization script is safe to run again.
 - **Upload returns 403:** the `Content-Type` header must match the file type the API signed.
 - **LocalStack image will not start:** newer LocalStack images may require an account. Keep the pinned tag, or create a free account and add an auth token.

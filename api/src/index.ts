@@ -1,5 +1,5 @@
 import { createApp } from "./app.js";
-import { DynamoNoteStore, DynamoUserStore, S3ImageStorage } from "./aws.js";
+import { DynamoNoteStore, DynamoProfileStore, DynamoUserStore, S3ImageStorage } from "./aws.js";
 import { config } from "./config.js";
 
 const start = async () => {
@@ -7,6 +7,7 @@ const start = async () => {
     notes: new DynamoNoteStore(),
     images: new S3ImageStorage(),
     users: new DynamoUserStore(),
+    profiles: new DynamoProfileStore(),
     corsOrigin: config.corsOrigin,
     jwtSecret: config.jwtSecret,
     trustProxyHops: config.trustProxyHops,
