@@ -230,6 +230,266 @@ describe("useNotesStore", () => {
     expect(store.error).toBe(failure.message);
     expect(store.busy).toBe(false);
   });
+
+  const ME = "http://api.test/api/auth/me";
+  const loginBody = { email: "one@example.com", password: "password-one" };
+
+  it("starts with an unknown login status and sets it from GET /api/auth/me", async () => {
+    const store = useNotesStore();
+    expect(store.authStatus).toBe("unknown");
+    expect(store.sessionExpired).toBe(false);
+
+    fetchMock.mockResolvedValueOnce({ user: {} });
+    await expect(store.checkLogin()).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(ME, { credentials: "include" });
+    expect(store.authStatus).toBe("in");
+
+    // A 401 from the very first check is not an expired login.
+    const fresh = (setActivePinia(createPinia()), useNotesStore());
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await expect(fresh.checkLogin()).resolves.toBe(false);
+    expect(fresh.authStatus).toBe("out");
+    expect(fresh.sessionExpired).toBe(false);
+  });
+
+  it("keeps the login status when the check fails for another reason than 401", async () => {
+    const store = useNotesStore();
+    fetchMock.mockRejectedValueOnce(new Error("Network down"));
+    await expect(store.checkLogin()).resolves.toBe(false);
+    expect(store.authStatus).toBe("unknown");
+
+    fetchMock.mockResolvedValueOnce({ user: {} });
+    await store.checkLogin();
+    fetchMock.mockRejectedValueOnce(httpError(500));
+    await expect(store.checkLogin()).resolves.toBe(false);
+    expect(store.authStatus).toBe("in");
+    expect(store.sessionExpired).toBe(false);
+  });
+
+  it("marks the user as logged in after a login and not after a failed one", async () => {
+    const store = useNotesStore();
+    fetchMock.mockRejectedValueOnce(new Error("Server error"));
+    await expect(store.login(loginBody.email, loginBody.password, false)).resolves.toBe(false);
+    expect(store.authStatus).toBe("unknown");
+
+    fetchMock.mockResolvedValueOnce({ user: {} });
+    await expect(store.login(loginBody.email, loginBody.password, false)).resolves.toBe(true);
+    expect(store.authStatus).toBe("in");
+    expect(store.sessionExpired).toBe(false);
+  });
+
+  it("marks the user as logged out after a logout, also when logout answers 401", async () => {
+    const store = useNotesStore();
+    store.authStatus = "in";
+    fetchMock.mockResolvedValueOnce(undefined);
+    await expect(store.logout()).resolves.toBe(true);
+    expect(store.authStatus).toBe("out");
+    expect(store.sessionExpired).toBe(false);
+
+    store.authStatus = "in";
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await expect(store.logout()).resolves.toBe(true);
+    expect(store.authStatus).toBe("out");
+    expect(store.sessionExpired).toBe(false);
+    expect(store.error).toBeNull();
+
+    // Any other failure keeps the status.
+    store.authStatus = "in";
+    fetchMock.mockRejectedValueOnce(httpError(500));
+    await expect(store.logout()).resolves.toBe(false);
+    expect(store.authStatus).toBe("in");
+  });
+
+  it("shows an expired login when a note request answers 401", async () => {
+    const requests: Array<[string, (s: ReturnType<typeof useNotesStore>) => Promise<unknown>]> = [
+      ["load", (s) => s.load().catch(() => undefined)],
+      ["create", (s) => s.create({ title: "t", body: "" })],
+      ["update", (s) => s.update("1", { title: "t", body: "" })],
+      ["remove", (s) => s.remove("1")],
+    ];
+    for (const [name, request] of requests) {
+      setActivePinia(createPinia());
+      const store = useNotesStore();
+      store.authStatus = "in";
+      fetchMock.mockReset();
+      fetchMock.mockRejectedValueOnce(httpError(401));
+
+      await request(store);
+
+      expect(store.authStatus, name).toBe("out");
+      expect(store.sessionExpired, name).toBe(true);
+      expect(store.error, name).toBeNull();
+      expect(store.busy, name).toBe(false);
+    }
+  });
+
+  it("shows an expired login when the check answers 401 after being logged in", async () => {
+    const store = useNotesStore();
+    fetchMock.mockResolvedValueOnce({ user: {} });
+    await store.checkLogin();
+
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await expect(store.checkLogin()).resolves.toBe(false);
+    expect(store.authStatus).toBe("out");
+    expect(store.sessionExpired).toBe(true);
+  });
+
+  it("does not treat a 401 from login or registration as an expired login", async () => {
+    const store = useNotesStore();
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await expect(store.login(loginBody.email, loginBody.password, false)).resolves.toBe(false);
+    expect(store.authStatus).toBe("unknown");
+    expect(store.sessionExpired).toBe(false);
+
+    store.authStatus = "out";
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await expect(store.login(loginBody.email, loginBody.password, true)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenLastCalledWith("http://api.test/api/auth/register", { method: "POST", body: loginBody, credentials: "include" });
+    expect(store.authStatus).toBe("out");
+    expect(store.sessionExpired).toBe(false);
+  });
+
+  it("clears the expired login when a check finds a new login from another tab", async () => {
+    const store = useNotesStore();
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await store.create({ title: "t", body: "" });
+    expect(store.sessionExpired).toBe(true);
+
+    fetchMock.mockResolvedValueOnce({ user: { id: "u1", email: "one@example.com" } });
+    await expect(store.checkLogin()).resolves.toBe(true);
+
+    expect(store.authStatus).toBe("in");
+    expect(store.sessionExpired).toBe(false);
+  });
+
+  it("replaces the notes when a check finds another user from another tab, and keeps them for the same user", async () => {
+    const store = useNotesStore();
+    const me = (id: string) => ({ user: { id, email: `${id}@example.com` } });
+    fetchMock.mockResolvedValueOnce(me("u1"));
+    await store.checkLogin();
+    store.notes.push(...notes);
+    store.query = "first";
+
+    // The same user, also after an expired login: nothing is loaded or cleared.
+    fetchMock.mockRejectedValueOnce(httpError(401)).mockResolvedValueOnce(me("u1"));
+    await store.checkLogin();
+    await store.checkLogin();
+    expect(store.notes).toEqual(notes);
+    expect(store.query).toBe("first");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const others = [{ ...notes[0]!, id: "2", title: "Note of the other user" }];
+    fetchMock.mockResolvedValueOnce(me("u2")).mockResolvedValueOnce(others);
+    await expect(store.checkLogin()).resolves.toBe(true);
+    expect(store.notes).toEqual(others);
+    expect(store.query).toBe("");
+
+    // The old notes go away even if the new ones cannot be loaded.
+    fetchMock.mockResolvedValueOnce(me("u3")).mockRejectedValueOnce(new Error("Server error"));
+    await store.checkLogin();
+    expect(store.notes).toEqual([]);
+    expect(store.error).toBe("Server error");
+  });
+
+  it("removes an earlier user's notes and search when someone signs in after an expired login", async () => {
+    const store = useNotesStore();
+    store.notes.push(...notes);
+    store.query = "first";
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await store.create({ title: "t", body: "" });
+    expect(store.notes).toEqual(notes);
+
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await expect(store.login("two@example.com", "password-two", false)).resolves.toBe(false);
+    expect(store.notes).toEqual(notes);
+
+    fetchMock.mockResolvedValueOnce(undefined);
+    await expect(store.login("two@example.com", "password-two", false)).resolves.toBe(true);
+    expect(store.notes).toEqual([]);
+    expect(store.query).toBe("");
+  });
+
+  it("clears the expired login after a new login", async () => {
+    const store = useNotesStore();
+    store.authStatus = "in";
+    fetchMock.mockRejectedValueOnce(httpError(401));
+    await store.load().catch(() => undefined);
+    expect(store.sessionExpired).toBe(true);
+
+    fetchMock.mockResolvedValueOnce({ user: {} });
+    await expect(store.login(loginBody.email, loginBody.password, false)).resolves.toBe(true);
+    expect(store.authStatus).toBe("in");
+    expect(store.sessionExpired).toBe(false);
+  });
+
+  it("reports a failed save as failed and a successful save as saved", async () => {
+    const store = useNotesStore();
+
+    fetchMock.mockRejectedValueOnce(new Error("Server error"));
+    await expect(store.create({ title: "t", body: "" })).resolves.toBe(false);
+    expect(store.notes).toEqual([]);
+    expect(store.error).toBe("Server error");
+
+    fetchMock.mockRejectedValueOnce(new Error("Server error"));
+    await expect(store.update("1", { title: "t", body: "" })).resolves.toBe(false);
+    expect(store.error).toBe("Server error");
+
+    fetchMock.mockResolvedValueOnce({ note: notes[0] }).mockResolvedValueOnce(notes);
+    await expect(store.create({ title: "First note", body: "Hello" })).resolves.toBe(true);
+    expect(store.notes).toEqual(notes);
+    expect(store.error).toBeNull();
+
+    fetchMock.mockResolvedValueOnce({ note: notes[0] }).mockResolvedValueOnce(notes);
+    await expect(store.update("1", { title: "First note", body: "Hello" })).resolves.toBe(true);
+    expect(store.error).toBeNull();
+    expect(store.busy).toBe(false);
+  });
+
+  it("keeps a created note and reports it as saved when the image upload or refresh fails", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 403 }));
+    const older: NoteDto = { id: "0", title: "Older", body: "", imageStatus: "none", createdAt: "2025-12-31T00:00:00.000Z" };
+    const pending: NoteDto = { ...notes[0]!, imageStatus: "pending" };
+    const store = useNotesStore();
+    store.notes.push(older);
+
+    fetchMock
+      .mockResolvedValueOnce({ note: pending, uploadUrl: "https://s3.test/upload/images/1.png", uploadKey: "images/1.png" })
+      .mockResolvedValueOnce(undefined);
+    await expect(store.create({ title: "First note", body: "Hello", image: image() })).resolves.toBe(true);
+    expect(store.notes).toEqual([pending, older]);
+    expect(store.error).toBe("Image upload failed (HTTP 403)");
+    // Exactly one POST to create the note, then the fail call; no second create.
+    expect(fetchMock.mock.calls.filter(([url]) => url === "http://api.test/api/notes")).toHaveLength(1);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "http://api.test/api/notes", expect.objectContaining({ method: "POST" }));
+    expect(store.busy).toBe(false);
+
+    // The refresh fails: the note stays in the list and the save still counts.
+    setActivePinia(createPinia());
+    const second = useNotesStore();
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce({ note: notes[0] }).mockRejectedValueOnce(new Error("Refresh failed"));
+    await expect(second.create({ title: "First note", body: "Hello" })).resolves.toBe(true);
+    expect(second.notes).toEqual(notes);
+    expect(second.error).toBe("Refresh failed");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports an update as failed when the image upload or refresh fails", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 403 }));
+    const store = useNotesStore();
+
+    fetchMock
+      .mockResolvedValueOnce({ note: notes[0], uploadUrl: "https://s3.test/upload/images/1.png", uploadKey: "images/1.png" })
+      .mockResolvedValueOnce(undefined);
+    await expect(store.update("1", { title: "First note", body: "Hello", image: image() })).resolves.toBe(false);
+    expect(store.error).toBe("Image upload failed (HTTP 403)");
+
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce({ note: notes[0] }).mockRejectedValueOnce(new Error("Refresh failed"));
+    await expect(store.update("1", { title: "First note", body: "Hello" })).resolves.toBe(false);
+    expect(store.error).toBe("Refresh failed");
+    expect(store.busy).toBe(false);
+  });
 });
 
 describe("filterNotes", () => {

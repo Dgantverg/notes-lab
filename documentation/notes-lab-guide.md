@@ -11,7 +11,8 @@ The Nuxt application lives in `web/`.
 - `web/pages/index.vue` loads notes with Nuxt `useAsyncData`.
 - `web/stores/notes.ts` contains the Pinia store and all browser-side API actions.
 - `web/components/NoteForm.vue` collects note text and an optional image.
-- `web/components/NoteCard.vue` renders notes and confirmed images.
+- `web/components/NoteCard.vue` renders notes and confirmed images, and edits or deletes a note in place.
+- `web/components/AppHeader.vue` shows on every page whether you are logged in.
 - `web/stores/notes.test.ts` tests the store with `$fetch` mocked.
 
 The store supports:
@@ -124,7 +125,7 @@ npm run dev
 
 Open <http://localhost:3000>.
 
-The API uses `http://localhost:3001` by default. Create an account at `/login`; passwords are hashed with Argon2 and the API stores a short-lived JWT in an httpOnly cookie. **Log out** on the notes page clears it. Too many login or registration attempts get HTTP 429 with a waiting time of at most a minute. Override `TABLE_NAME`, `BUCKET_NAME`, `JWT_SECRET`, `USERS_TABLE_NAME`, `TRUST_PROXY_HOPS`, or the AWS and CORS environment variables documented in `api/src/config.ts`.
+The API uses `http://localhost:3001` by default. Create an account at `/login`; passwords are hashed with Argon2 and the API stores a short-lived JWT in an httpOnly cookie. **Log out** in the header clears it. Too many login or registration attempts get HTTP 429 with a waiting time of at most a minute. Override `TABLE_NAME`, `BUCKET_NAME`, `JWT_SECRET`, `USERS_TABLE_NAME`, `TRUST_PROXY_HOPS`, or the AWS and CORS environment variables documented in `api/src/config.ts`.
 
 ## Deploying The Local Thumbnail Lambda
 

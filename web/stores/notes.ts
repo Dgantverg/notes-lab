@@ -16,6 +16,8 @@ interface CreateResponse {
   uploadKey?: string;
 }
 
+type UserResponse = { user?: { id?: string } } | undefined;
+
 type NoteInput = { title: string; body: string; image?: File };
 
 function statusOf(e: unknown): number | undefined {
@@ -59,43 +61,111 @@ export const useNotesStore = defineStore("notes", () => {
   const error = ref<string | null>(null);
   const query = ref("");
   const filteredNotes = computed(() => filterNotes(notes.value, query.value));
+  // "unknown" until the browser has checked the login. Only a display: the API decides on every request.
+  const authStatus = ref<"unknown" | "in" | "out">("unknown");
+  const sessionExpired = ref(false);
+  // Whose notes are on the page. Kept after an expired login, to notice when someone else signs in.
+  const userId = ref<string>();
 
-  // Runs a mutation with shared loading/error handling.
+  // Note requests go through here: a 401 means the login is gone.
+  async function api<T>(url: string, opts: Parameters<typeof $fetch>[1]): Promise<T> {
+    try {
+      return await $fetch<T>(url, opts as never);
+    } catch (e) {
+      if (statusOf(e) === 401) {
+        authStatus.value = "out";
+        sessionExpired.value = true;
+      }
+      throw e;
+    }
+  }
+
+  // The expired bar already explains a 401, so it sets no error.
+  function setError(e: unknown) {
+    error.value = statusOf(e) === 401 ? null : errorMessage(e);
+  }
+
+  // Runs a mutation with shared loading/error handling. Returns true if it worked.
   async function run(action: () => Promise<void>) {
     busy.value = true;
     error.value = null;
     try {
       await action();
+      return true;
     } catch (e) {
-      error.value = errorMessage(e);
+      setError(e);
+      return false;
     } finally {
       busy.value = false;
     }
   }
 
+  // Never throws. Returns true only for a confirmed login.
+  async function checkLogin(): Promise<boolean> {
+    try {
+      const id = (await $fetch<UserResponse>(`${apiBase}/api/auth/me`, { credentials: "include" }))?.user?.id;
+      authStatus.value = "in";
+      // The user may have signed in again in another tab.
+      sessionExpired.value = false;
+      const otherUser = userId.value !== undefined && id !== userId.value;
+      userId.value = id;
+      if (otherUser) {
+        notes.value = [];
+        query.value = "";
+        error.value = null;
+        await load().catch(setError);
+      }
+      return true;
+    } catch (e) {
+      if (statusOf(e) === 401) {
+        if (authStatus.value === "in") sessionExpired.value = true;
+        authStatus.value = "out";
+      }
+      return false;
+    }
+  }
+
   async function load() {
-    notes.value = await $fetch<NoteDto[]>(`${apiBase}/api/notes`, { credentials: "include" });
+    notes.value = await api<NoteDto[]>(`${apiBase}/api/notes`, { credentials: "include" });
     return notes.value;
   }
 
+  // Counts as saved once the POST worked: a later image or refresh error still shows, but the form may clear.
   async function create(input: NoteInput) {
-    await run(async () => {
-      // 1. Ask the API to create the note (and a presigned upload URL if there is an image).
-      const created = await $fetch<CreateResponse>(`${apiBase}/api/notes`, {
-        method: "POST",
-        credentials: "include",
-        body: { title: input.title, body: input.body, imageContentType: input.image?.type },
-      });
-      // 2. Upload the file directly to S3. The Content-Type must match what was signed.
-      if (input.image && created.uploadUrl) await uploadImage(created.note.id, input.image, created.uploadUrl, created.uploadKey);
-      await load();
-    });
+    busy.value = true;
+    error.value = null;
+    try {
+      let created: CreateResponse;
+      try {
+        // 1. Ask the API to create the note (and a presigned upload URL if there is an image).
+        created = await api<CreateResponse>(`${apiBase}/api/notes`, {
+          method: "POST",
+          credentials: "include",
+          body: { title: input.title, body: input.body, imageContentType: input.image?.type },
+        });
+      } catch (e) {
+        setError(e);
+        return false;
+      }
+      // The API lists newest first.
+      notes.value = [created.note, ...notes.value.filter((n) => n.id !== created.note.id)];
+      try {
+        // 2. Upload the file directly to S3. The Content-Type must match what was signed.
+        if (input.image && created.uploadUrl) await uploadImage(created.note.id, input.image, created.uploadUrl, created.uploadKey);
+        await load();
+      } catch (e) {
+        setError(e);
+      }
+      return true;
+    } finally {
+      busy.value = false;
+    }
   }
 
   // Uploads to S3, then confirms. confirm/fail name this tab's upload key, so they never touch another tab's upload.
   async function uploadImage(id: string, image: File, uploadUrl: string, uploadKey: string | undefined) {
     const imageApi = `${apiBase}/api/notes/${id}/image`;
-    const fail = () => $fetch(`${imageApi}/fail`, { method: "POST", credentials: "include", body: { uploadKey } }).catch(() => undefined);
+    const fail = () => api(`${imageApi}/fail`, { method: "POST", credentials: "include", body: { uploadKey } }).catch(() => undefined);
     try {
       const res = await fetch(uploadUrl, {
         method: "PUT",
@@ -108,7 +178,7 @@ export const useNotesStore = defineStore("notes", () => {
       throw e;
     }
     try {
-      await $fetch(`${imageApi}/confirm`, { method: "POST", credentials: "include", body: { uploadKey } });
+      await api(`${imageApi}/confirm`, { method: "POST", credentials: "include", body: { uploadKey } });
     } catch (e) {
       // 409: the note changed in the meantime; leave the upload for the next replacement or cleanup.
       if (statusOf(e) !== 409) await fail();
@@ -117,8 +187,8 @@ export const useNotesStore = defineStore("notes", () => {
   }
 
   async function update(id: string, input: NoteInput) {
-    await run(async () => {
-      const updated = await $fetch<CreateResponse>(`${apiBase}/api/notes/${id}`, {
+    return run(async () => {
+      const updated = await api<CreateResponse>(`${apiBase}/api/notes/${id}`, {
         method: "PATCH",
         credentials: "include",
         body: { title: input.title, body: input.body, imageContentType: input.image?.type },
@@ -130,7 +200,7 @@ export const useNotesStore = defineStore("notes", () => {
 
   async function remove(id: string) {
     await run(async () => {
-      await $fetch(`${apiBase}/api/notes/${id}`, { method: "DELETE", credentials: "include" });
+      await api(`${apiBase}/api/notes/${id}`, { method: "DELETE", credentials: "include" });
       notes.value = notes.value.filter((n) => n.id !== id);
     });
   }
@@ -143,7 +213,13 @@ export const useNotesStore = defineStore("notes", () => {
       if (register) {
         await $fetch(`${apiBase}/api/auth/register`, { method: "POST", body: { email, password }, credentials: "include" });
       }
-      await $fetch(`${apiBase}/api/auth/login`, { method: "POST", body: { email, password }, credentials: "include" });
+      const res = await $fetch<UserResponse>(`${apiBase}/api/auth/login`, { method: "POST", body: { email, password }, credentials: "include" });
+      // After an expired login the old notes are still here, and this may be another user.
+      notes.value = [];
+      query.value = "";
+      userId.value = res?.user?.id;
+      authStatus.value = "in";
+      sessionExpired.value = false;
       return true;
     } catch (e) {
       error.value = authErrorMessage(e);
@@ -170,8 +246,14 @@ export const useNotesStore = defineStore("notes", () => {
     notes.value = [];
     query.value = "";
     error.value = null;
+    userId.value = undefined;
+    authStatus.value = "out";
+    sessionExpired.value = false;
     return true;
   }
 
-  return { notes, busy, error, query, filteredNotes, load, create, update, remove, login, logout };
+  return {
+    notes, busy, error, query, filteredNotes, authStatus, sessionExpired, userId,
+    checkLogin, load, create, update, remove, login, logout,
+  };
 });

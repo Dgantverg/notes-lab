@@ -14,12 +14,52 @@ body {
   font: 16px/1.55 "Iowan Old Style", "Palatino Linotype", Georgia, serif;
 }
 button, input, textarea { font: inherit; color: inherit; }
-button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.toolbar { display: flex; justify-content: flex-end; margin-bottom: 0.75rem; }
-.logout-button {
-  padding: 0.35rem 0.8rem; border: 1px solid var(--line); border-radius: 4px;
-  background: #fff; color: var(--ink); cursor: pointer;
+button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Buttons: four shared styles. No opacity, so the contrast stays at least 4.5:1. */
+.btn {
+  justify-self: start; padding: 0.5rem 1.1rem; border: 1px solid transparent; border-radius: 4px;
+  font: inherit; cursor: pointer;
 }
-.logout-button:hover { border-color: var(--accent); color: var(--accent); }
-.logout-button:disabled { opacity: 0.6; cursor: default; }
+.btn:disabled { cursor: not-allowed; }
+.btn-primary { background: var(--accent); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: #174a6c; }
+.btn-primary:disabled { background: var(--muted); color: #fff; }
+.btn-secondary { background: #fff; border-color: var(--line); color: var(--ink); }
+.btn-secondary:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn-danger { background: #fff; border-color: var(--danger); color: var(--danger); }
+.btn-danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
+.btn-link { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.btn-link:hover:not(:disabled) { text-decoration: none; }
+.btn-secondary:disabled, .btn-danger:disabled { background: #fff; color: var(--muted); border-color: var(--line); }
+.btn-link:disabled { color: var(--muted); }
+
+/* Layout: one centered column. */
+.shell { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+.site-header {
+  max-width: 40rem; margin: 0 auto; padding: 1rem 1.25rem 0;
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;
+}
+.site-name { color: var(--ink); font-weight: bold; text-decoration: none; }
+.site-name:hover { text-decoration: underline; }
+.site-status { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; }
+.messages {
+  position: sticky; top: 0; z-index: 10; background: var(--paper);
+  padding: 0.5rem 0; margin-bottom: 1rem; border-bottom: 1px solid var(--line);
+}
+.messages p { margin: 0.25rem 0; overflow-wrap: anywhere; }
+.error { color: var(--danger); }
+.card {
+  background: #fff; border: 1px solid var(--line); border-radius: 6px;
+  padding: 1rem 1.25rem; margin: 0 0 1rem;
+}
+img, input[type="file"] { max-width: 100%; }
+
+/* Login page. */
+.auth-form { display: grid; gap: 0.9rem; }
+.auth-form label { display: grid; gap: 0.25rem; color: var(--muted); font-size: 0.9rem; }
+.auth-form input {
+  padding: 0.5rem 0.65rem; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink);
+}
+.auth-form .error { margin: 0; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
