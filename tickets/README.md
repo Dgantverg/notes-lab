@@ -5,14 +5,13 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 <!-- board:start -->
 <!-- Written by tickets/board.py. Do not edit by hand. -->
 
-## To do (4)
+## To do (3)
 
 | Ticket | Title | Depends on | Built by | Can start |
 | --- | --- | --- | --- | --- |
 | [NL-26](todo/NL-26.md) | Share notes and show who posted them | [NL-23](done/NL-23.md), [NL-24](done/NL-24.md), [NL-25](done/NL-25.md), [NL-32](todo/NL-32.md) | Factory | Waiting for NL-32 |
 | [NL-27](todo/NL-27.md) | Let the assistant read shared notes when asked | [NL-26](todo/NL-26.md) | Factory | Waiting for NL-26 |
-| [NL-31](todo/NL-31.md) | Propose a better prompt for the Planner | [NL-30](done/NL-30.md) | Claude session | Ready |
-| [NL-32](todo/NL-32.md) | Improve the Planner's prompt once | [NL-31](todo/NL-31.md) | Claude session | Waiting for NL-31 |
+| [NL-32](todo/NL-32.md) | Improve the Planner's prompt once | [NL-31](done/NL-31.md) | Claude session | Ready |
 
 ## Backlog (3)
 
@@ -53,7 +52,7 @@ graph LR
   NL28["NL-28<br/>Open an author's profile from a note"]:::backlog
   NL29["NL-29<br/>Evaluate the Planner on past tickets"]:::done
   NL30["NL-30<br/>Add more cases to the Planner evaluation"]:::done
-  NL31["NL-31<br/>Propose a better prompt for the Planner"]:::todo
+  NL31["NL-31<br/>Propose a better prompt for the Planner"]:::done
   NL32["NL-32<br/>Improve the Planner's prompt once"]:::todo
   NL33["NL-33<br/>Show planning problems in the quality score"]:::backlog
   NL2 --> NL3
@@ -101,7 +100,7 @@ graph LR
 
 Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-15](done/NL-15.md), [NL-17](done/NL-17.md), [NL-21](done/NL-21.md).
 
-## Done (26)
+## Done (27)
 
 <details>
 <summary>Show finished tickets</summary>
@@ -134,6 +133,7 @@ Not linked to another ticket: [NL-9](done/NL-9.md), [NL-14](done/NL-14.md), [NL-
 | [NL-25](done/NL-25.md) | Add unique names and a profile page | [NL-23](done/NL-23.md), [NL-24](done/NL-24.md) | Factory |
 | [NL-29](done/NL-29.md) | Evaluate the Planner on past tickets | [NL-10](done/NL-10.md), [NL-22](done/NL-22.md) | Claude session |
 | [NL-30](done/NL-30.md) | Add more cases to the Planner evaluation | [NL-29](done/NL-29.md) | Claude session |
+| [NL-31](done/NL-31.md) | Propose a better prompt for the Planner | [NL-30](done/NL-30.md) | Claude session |
 
 </details>
 <!-- board:end -->

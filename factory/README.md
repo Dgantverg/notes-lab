@@ -124,6 +124,40 @@ Limits:
 4. Write `covering_plan.json`: the first plan, changed so that it covers every point in other words. A case without points does not need it.
 5. Read every file for personal data and secrets: this repository is public. Then run `eval planner --check`, `eval planner --judge` and the tests.
 
+## Improve the Planner's prompt
+
+```bash
+python3 -m factory improve planner
+```
+
+Proposes a few general rules for `prompts/planner.md` and measures whether plans get better with them. Nothing is trained, and nothing outside `factory/runs/` changes: you decide and commit.
+
+1. **Baseline.** It uses the newest complete report of `eval planner` with the same prompts, cases and model, and three repeats. Without one it stops before any agent starts. With `--model`, give the full name from the report, not a short one such as `opus`.
+2. **Proposal.** The Improver, an agent without tools, gets the Planner's prompt, and the points of the cases that are not held out with what the baseline plans did about them. It never sees the held-out cases.
+3. **Checks.** Python adds the rules to the end of the prompt's numbered list and changes no existing text. It rejects a rule that is based on fewer than two cases or names a ticket, file or function from a case. At most four rules and 1,500 characters are added.
+4. **First measurement,** about $9: the cases that are not held out, three times each. The worst repeat must cover more points than the best one of the baseline. The control may have no `blocking` plan, and plans may have at most two more open questions on average.
+5. **Second measurement,** about $4, only after passing the first: the held-out cases. All repeats together must cover at least as many points as before.
+
+The verdict is **better**, **not better**, **only better on its own examples** or **not measurable**. The last one means that a plan or judgement failed, that the model was not the one of the baseline, or that no rule could be used.
+
+`factory/runs/improve_<time>/` holds `report.md`, `rules.json`, `planner.diff` and `answers.json`. Held-out cases appear only as totals. Before you apply a proposal, read:
+
+- **the rules:** would they help with a ticket that is not among the cases? Python cannot recognise every rule that only repeats an answer.
+- **the quotes of newly covered points:** the judge can be too generous.
+- **the points that got worse,** which come first.
+
+Then apply it, run the tests and commit it yourself:
+
+```bash
+git apply factory/runs/improve_<time>/planner.diff
+```
+
+Limits:
+
+- It measures past corrections, not whether a plan is better in every way. Compare a new plan with an old one before you rely on the prompt.
+- Each use makes the held-out cases a little less independent, because you keep what does well on them. After about three candidates, replace them with new cases.
+- It proposes one candidate per call and never repeats by itself. After a changed prompt, another call needs a new baseline.
+
 ## Try another model
 
 The agents can use any server that speaks Anthropic's Messages API, such as Ollama or LM Studio on your computer, or a hosted open model. Start with the reviewers, because they have an evaluation:
