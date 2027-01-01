@@ -1,0 +1,138 @@
+{
+  "summary": "Add `exists(key)` to `ImageStorage` and implement it in S3 with HeadObject. 403 and 404 count as \"missing\"; any other error is passed on. In `NotesService.confirm`, for status \"ready\", the order is: ownership check, input check, pending-key check, then the file check, and only after that does anything change or get deleted. A missing file gets 409. An S3 error gets 503 with a fixed message. The fake storage in app.test.ts gets a set of missing keys and a switch that makes S3 throw. Every key exists by default, so all existing tests pass with their code unchanged. The ticket says a retry after a failed first upload reuses the file name. The code says otherwise: the API already gives the retry a new random name. A new test will prove the retry can never confirm the earlier file.",
+  "ambiguity": "minor",
+  "open_questions": [
+    "Which status for an S3 error other than 403/404 (network, 5xx)? Proposed: 503 with the fixed message \"Could not check the uploaded image. Try again later.\" Alternative: 409 as well. Note on 503: the web store then calls /fail. For a replacement, that deletes the pending file and the old image stays. For a first image, the note is marked failed.",
+    "On a 409 for a missing file, the web store shows its usual 409 message (\"This note was changed in another tab…\"), which is misleading here. The store does not call /fail on 409, so the upload stays pending, which is correct. Should a follow-up ticket give missing files their own message? This plan leaves web/ unchanged.",
+    "HeadObject needs s3:GetObject on images/*. The API already presigns GetObject URLs, so the task role probably has it. Please confirm in the infrastructure, which is outside the paths this plan may change. Without s3:ListBucket, a missing file comes back as 403, and that is handled as missing.",
+    "The ticket says a retry after a failed first upload reuses the file name. In the code, /fail keeps imageKey, so the retry already gets images/<id>-<uuid>.<ext> (app.ts:168-171). Please confirm that a test proving this is enough, rather than also changing the fixed first key (see conflicts)."
+  ],
+  "conflicts": [
+    {
+      "with": "api/src/app.test.ts: \"updates a note and returns a new upload URL if an image is added\", \"keeps the text when an update only adds an image\", \"never returns the version in create, update, confirm or list responses\", \"returns 409 and deletes nothing when fail or confirm names an upload that is no longer pending\", \"only exposes an image URL after the upload is confirmed\"; code comment app.ts:168",
+      "why": "The retry criterion could be read as \"give every first upload a random name\". These five tests expect the fixed first key images/<id>.<ext>, and the ticket requires existing tests to stay unchanged. Also, the ticket's premise (\"today both attempts use the same file name\") does not match the code: a failed first image keeps its imageKey, so a retry already gets a fresh random key, as the comment at line 168 says.",
+      "proposal": "Keep the fixed key for the very first attempt only. Prove the criterion with a new test: create with an image, fail, then retry. The retry key must differ. A confirm naming the first key gets 409. A confirm without a key checks only the new key, never the earlier file, even if that file exists. If the human still wants random first keys, that needs a separate decision, because it would change the code of the five tests above."
+    }
+  ],
+  "steps": [
+    "api/src/types.ts: add `exists(key: string): Promise<boolean>` to `ImageStorage`, with a comment: true only if the object is in S3; false if S3 answers 403 or 404; throws on any other error.",
+    "New api/src/s3-errors.ts: pure helper `isMissingObject(error: unknown): boolean`. It returns true when `error.$metadata.httpStatusCode` is 403 or 404, or when `error.name` is one of NotFound, NoSuchKey, Forbidden or AccessDenied; false otherwise. 403 counts as missing because, without ListBucket permission, S3 answers 403 for a missing key (ticket). It goes in its own file, like conditions.ts, so it can be tested without loading config or AWS.",
+    "api/src/aws.ts: in `S3ImageStorage.exists`, send `HeadObjectCommand({ Bucket: config.bucketName, Key: key })` with the server client `this.s3`, not the signer. Success returns true. On error, return false if `isMissingObject(error)` is true, otherwise rethrow. Import the helper as `./s3-errors.js`.",
+    "api/src/app.ts: add constants `IMAGE_NOT_UPLOADED = \"The image file has not been uploaded yet.\"` and `IMAGE_CHECK_FAILED = \"Could not check the uploaded image. Try again later.\"`. Import `ServiceUnavailableException`.",
+    "api/src/app.ts, NotesService: add a private `async assertUploaded(key: string)`. It calls `this.images.exists(key)` inside try/catch. A thrown error becomes `new ServiceUnavailableException(IMAGE_CHECK_FAILED)`; the S3 error is not attached and its message never goes into the response. A false result becomes `new ConflictException(IMAGE_NOT_UPLOADED)`.",
+    "api/src/app.ts, confirm(): keep the order ownedNote, parse, uploadKey check, then the existing \"no pending upload\" 409. For status \"ready\" only, call `await this.assertUploaded(key)` before any field is changed, save() runs or removeImagesQuietly() is called. `key` is `note.pendingImageKey` in the replacement branch and `note.imageKey` in the first-image branch, i.e. the current pending key. That means: another user gets 404 before S3 is asked; a stale key gets 409 without asking S3; a refused confirm changes nothing and deletes nothing. The /fail path makes no S3 check. The version check in save() still catches a change made between the file check and the save.",
+    "No fixed limits change. The uploadKey limit stays at 200 and the body limit at 10kb. The fixed values added are the two messages above, HTTP 409 (missing file) and HTTP 503 (S3 could not answer).",
+    "api/src/app.test.ts, FakeImages class only, no it() changes: add `missing = new Set<string>()`, `existsError?: Error` and `checked: string[] = []`. Add `async exists(key) { this.checked.push(key); if (this.existsError) throw this.existsError; return !this.missing.has(key); }`. Every key exists by default, so existing tests behave as before.",
+    "Add the new tests listed in tests_to_add: app.test.ts inside the existing describe, and the new s3-errors.test.ts."
+  ],
+  "files_to_change": [
+    "api/src/types.ts",
+    "api/src/s3-errors.ts",
+    "api/src/s3-errors.test.ts",
+    "api/src/aws.ts",
+    "api/src/app.ts",
+    "api/src/app.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns 409 and keeps the note pending when a first image is confirmed before its file is uploaded"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns 409, deletes nothing and keeps the old image visible when a replacement is confirmed before its file is uploaded"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "does not switch to another tab's replacement that is not uploaded yet"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "confirms the same upload once its file is there"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns 503 with a fixed message and changes nothing when S3 cannot say whether the file exists"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "never confirms the file of an earlier failed first upload when the upload is retried"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 404 without asking S3 when another user confirms an image"
+    },
+    {
+      "file": "api/src/s3-errors.test.ts",
+      "title": "treats 403 and 404 answers as a missing file"
+    },
+    {
+      "file": "api/src/s3-errors.test.ts",
+      "title": "does not treat other S3 errors as a missing file"
+    }
+  ],
+  "existing_tests_to_change": [],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "Data loss: a refused confirmation of a replacement could delete the old image, or point the note at a file that is not there.",
+        "covered_by": "Step: assertUploaded runs before any change, save or delete. Tests \"returns 409, deletes nothing and keeps the old image visible when a replacement is confirmed before its file is uploaded\" and \"does not switch to another tab's replacement that is not uploaded yet\" check that images.removed is empty, the stored note is unchanged, and the list still shows images/1.png."
+      },
+      {
+        "risk": "Existence oracle: another user could learn whether a file exists if S3 is asked before the ownership check.",
+        "covered_by": "ownedNote runs first in confirm(). Test \"answers 404 without asking S3 when another user confirms an image\" checks status 404 and that images.checked is empty."
+      },
+      {
+        "risk": "Internal S3 errors (bucket name, ARN, AWS message) could reach the browser.",
+        "covered_by": "assertUploaded throws ServiceUnavailableException with the fixed IMAGE_CHECK_FAILED text and drops the cause. Test \"returns 503 with a fixed message…\" sets existsError to an Error containing \"arn:aws:s3:::internal-bucket\", then checks that body.message equals the fixed text and that the serialized body does not contain \"internal-bucket\"."
+      },
+      {
+        "risk": "An S3 failure or 403 is treated as success and confirms a file that is not there.",
+        "covered_by": "exists() returns true only when HeadObject succeeds. s3-errors tests check the 403/404 mapping. The 503 test checks that the note stays pending and nothing is deleted."
+      },
+      {
+        "risk": "Input: confirm body.",
+        "covered_by": "No new input. The existing zod confirmSchema (uploadKey max 200) and the 10kb body limit stay as they are, and the existing 400 test still runs."
+      },
+      {
+        "risk": "Permissions: HeadObject needs s3:GetObject. Granting more (e.g. ListBucket) is not needed.",
+        "covered_by": "403 is treated as missing, so ListBucket is not required. Listed as an open question for the infrastructure owner."
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "Confirming without an uploaded file gets 409, for a first image and a replacement; the note does not change and nothing is deleted",
+      "how_verified": "Tests \"returns 409 and keeps the note pending when a first image is confirmed before its file is uploaded\" and \"returns 409, deletes nothing and keeps the old image visible when a replacement is confirmed before its file is uploaded\": status 409, message equals IMAGE_NOT_UPLOADED, notes.items equals the snapshot taken before, images.removed is []."
+    },
+    {
+      "criterion": "The old image stays visible after a refused confirmation",
+      "how_verified": "In the replacement test, GET /api/notes returns imageStatus \"ready\" and imageUrl https://s3.test/download/images/1.png after the 409."
+    },
+    {
+      "criterion": "If S3 cannot say the file exists (403, 404 or other error), the image is not confirmed",
+      "how_verified": "s3-errors.test.ts tests \"treats 403 and 404 answers as a missing file\" and \"does not treat other S3 errors as a missing file\". App test \"returns 503 with a fixed message and changes nothing when S3 cannot say whether the file exists\"."
+    },
+    {
+      "criterion": "The same confirmation works once the file is there",
+      "how_verified": "Test \"confirms the same upload once its file is there\": 409 while the key is in images.missing, then the key is removed from the set and the same request returns 200 with the new imageUrl. For a replacement, images.removed then equals the old key."
+    },
+    {
+      "criterion": "Retrying a failed first upload never confirms the file of the earlier attempt",
+      "how_verified": "Test \"never confirms the file of an earlier failed first upload when the upload is retried\": create with an image, fail, then PATCH with an image again. The retry key differs from images/<id>.png. Confirming with the first key gets 409. With the first key existing and the retry key missing, confirming without a key gets 409, and images.checked never contains the first key after the retry. Once the retry key exists, confirm returns 200 with the retry key's URL."
+    },
+    {
+      "criterion": "API tests cover the missing file, the S3 error and the two-tab case",
+      "how_verified": "The tests above, plus \"does not switch to another tab's replacement that is not uploaded yet\": tab A and tab B both PATCH a replacement, keyB is in missing, and tab A's confirm without uploadKey gets 409. Nothing is deleted besides the existing [keyA] cleanup, and images/1.png stays visible."
+    },
+    {
+      "criterion": "Existing tests keep passing with their code unchanged; only the fake storage may change",
+      "how_verified": "Only the FakeImages class changes; exists() returns true by default. existing_tests_to_change is empty. `npm --prefix api test` and `npm --prefix api run typecheck` pass."
+    },
+    {
+      "criterion": "Security: ownership checked before S3 is asked",
+      "how_verified": "Test \"answers 404 without asking S3 when another user confirms an image\" checks that images.checked is empty."
+    }
+  ]
+}

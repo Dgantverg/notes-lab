@@ -80,7 +80,7 @@ This is a first signal, not proof: it was one run, and the changes are small, wi
 
 ## Do the plans cover what a human had to add?
 
-`planner_evals/` holds five past tickets. Run this before and after changing the Planner's prompt or the model, and compare the two reports:
+`planner_evals/` holds nine past tickets. Run this before and after changing the Planner's prompt or the model, and compare the two reports:
 
 ```bash
 python3 -m factory --budget 2 eval planner
@@ -90,23 +90,25 @@ Each ticket is planned three times in a copy of the code it started from. A judg
 
 - `--repeat 1` is a cheaper first try. `--check` is free and only tests whether the cases can be used.
 - `--judge` tests the judge itself with plans whose answers are known: the first plans of the real runs, and written plans that cover every point. Run it after changing `prompts/judge.md` or a point.
-- The report is in `factory/runs/eval_planner_<time>/`. It names the model, the commit and a hash of both prompts.
-- NL-18 is **held out**: its results are shown separately. Do not write a prompt for it, or nothing is left to test the prompt on. NL-17 has no points: it shows whether a new prompt makes simple plans worse.
+- The report is in `factory/runs/eval_planner_<time>/`. It names the model, the commit, a hash of both prompts and a hash of the cases. Only compare reports with the same hash of the cases.
+- NL-18 and NL-25 are **held out**: their results are shown separately. Do not write a prompt for them, or nothing is left to test the prompt on. NL-17 has no points: it shows whether a new prompt makes simple plans worse.
 
-First result, with the prompt as it was when this evaluation was added. It is the baseline for later changes:
+The baseline for later changes, with the prompt as it was when the evaluation was added:
 
 | 1 January 2027, claude-opus-5-5, three repeats | Covered | Asked | Missed | Covered per repeat |
 |---|---|---|---|---|
-| NL-8, NL-14, NL-23 | 3 | 0 | 15 | 1 of 6, 1 of 6, 1 of 6 |
-| NL-18 (held out) | 2 | 0 | 10 | 0 of 4, 1 of 4, 1 of 4 |
-| Total | 5 | 0 | 25 | 1 of 10, 2 of 10, 2 of 10 |
+| NL-6, NL-8, NL-12, NL-14, NL-16, NL-23 | 3 | 4 | 23 | 2 of 10, 0 of 10, 1 of 10 |
+| NL-18, NL-25 (held out) | 8 | 3 | 25 | 3 of 12, 3 of 12, 2 of 12 |
+| Total | 11 | 7 | 48 | 5 of 22, 3 of 22, 3 of 22 |
 
-No plan or judgement failed, and no plan was `blocking`. Plans had 4.1 open questions on average, and the control NL-17 had none. The 15 plans cost $6.49 and the judge $0.86. Planner's prompt: `b5980f7aa5cf`, judge's prompt: `34fe677b271d`. In its own test the judge was right 60 of 60 times ($1.09).
+No plan or judgement failed, and no plan was `blocking`. Plans had 4.5 open questions on average, and the control NL-17 had 0.3. The 27 plans cost $11.87 and the judge $1.73. Planner's prompt: `b5980f7aa5cf`, judge's prompt: `34fe677b271d`, cases: `9e06e972e18c`.
+
+In its own test the judge was right 44 of 44 times ($1.23). One point of NL-25 was made clearer after that, and its written plan was corrected. Tested again on NL-25 alone, the judge was right every time.
 
 Limits:
 
-- There are only ten points, and plans differ from run to run. A change smaller than the spread between repeats says nothing.
-- A point comes from one real plan. A new plan with another design may not need it, and still counts as missed if it does not say so.
+- There are only 22 points, ten of them not held out, and plans differ from run to run. A change smaller than the spread between repeats says nothing.
+- A point comes from one real plan. A new plan with another design may not need it, and still counts as missed if it does not say so. A point that is only partly covered counts as missed too.
 - The judge's known plans are clear cases. Real plans can be less clear, so read the quotes.
 - The copy has no installed packages, so the Planner cannot look into them as it can in a real run. It gets today's prompt, including today's description of the code, with the old code.
 - It needs the full git history; a shallow clone has no old commits.

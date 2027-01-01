@@ -1,0 +1,251 @@
+{
+  "summary": "Add unique, normalized names stored in the `profiles` table. There are two items per user: `user#<id>` → {name, nameKey} and `name#<key>` → {userId}. DynamoDB transactions guard every change. Registration accepts an optional name: without one, registration works as before. With one, a single transaction creates the user and the profile, and the API answers 409 for a taken name or 401 if the email is taken. A login gives a user without a name a random free name from a fixed list, then \"Frodo 2\" and so on, with a bounded number of retries. GET and PATCH /api/profile work only on the logged-in user's own data. On the website, the registration form gets a name field, the header links the user's name to /profile, and /profile shows the name, the email and the user's notes. All logic sits in the store. The token, GET /api/auth/me, the login response and the MCP server stay unchanged. Existing tests keep their `it` bodies. Only the `notes API` beforeEach and the `login protection` build() helper in api/src/app.test.ts pass the new `profiles` fake to createApp, which the ticket allows.",
+  "ambiguity": "minor",
+  "open_questions": [
+    "Combining marks (\\p{M}) are not allowed, which blocks stacked 'zalgo' text. As a result, names in scripts that need combining marks (Devanagari, Thai, some Arabic) are rejected, which conflicts somewhat with 'letters of any language'. Should \\p{M} be allowed, possibly with a cap?",
+    "When a user has no saved name (for example a token issued before this release), GET /api/profile returns name: null and the header shows 'Profile'. Is that acceptable?",
+    "PATCH /api/profile is strict: unknown fields such as `email` get a 400 instead of being ignored. Confirm.",
+    "The curly apostrophe ’ (U+2019) is not one of the allowed characters, so a name like D’Artagnan is rejected. NFKC does not turn it into '. Should it be kept rejected?",
+    "IAM: the transactions use only Put and Delete on profiles and Put on users, plus GetItem/BatchGetItem, so they need no UpdateItem or ConditionCheckItem permission. The README's permission list from NL-24 is still enough, but the person updating the README should confirm that the users table has PutItem in a transaction."
+  ],
+  "conflicts": [],
+  "steps": [
+    "api/src/names.ts (new): `normalizeName(raw)` = raw.normalize('NFKC'), then runs of U+0020 become one space, then trim. `nameKey(name)` = normalizeName(name).toLowerCase(). `isValidName(name)`: 2 to 40 code points ([...name].length), matches /^[\\p{L}\\p{Nd} .'_-]+$/u and /\\p{L}/u, has no match for /\\p{Default_Ignorable_Code_Point}/u (Hangul fillers such as U+3164 and U+115F count as letters but show nothing; checked after NFKC), and its key is not in RESERVED = ['you', 'unnamed user']. Tabs, newlines, \\p{M}, \\p{Cf} (invisible characters) and other symbols fail the character class. `nameCandidates(round)`: round 1 is NAME_LIST, round r ≥ 2 is NAME_LIST.map(n => `${n} ${r}`), so 'Frodo 2' comes first once the base list is taken. Fixed values: NAME_MIN = 2 and NAME_MAX = 40 (from the ticket). NAME_INPUT_MAX = 200 raw characters, which caps the work before NFKC (NFKC can expand a character up to 18 times). MAX_NAME_ROUNDS = 20: one BatchGet of 60 keys per round (under DynamoDB's 100-key limit) and at most 20 reads per first login. MAX_CLAIM_ATTEMPTS = 5: a failure means another request took that exact name within milliseconds, and 5 bounds the work per login.",
+    "api/src/name-list.ts (new): `export const NAME_LIST` with exactly the 60 names from the ticket, in the ticket's order.",
+    "api/src/types.ts: add `Profile { userId; name; nameKey }`, `NameTakenError`, `ProfileChangedError`, and `ProfileStore` with `get(userId)` (consistent read), `freeKeys(keys): Promise<Set<string>>`, `createUserWithName(user, profile)` (throws EmailTakenError or NameTakenError; EmailTakenError wins if both fail) and `claim(next, previous | undefined)` (throws ProfileChangedError or NameTakenError; ProfileChangedError wins if both fail). Add `profiles: ProfileStore` to Deps as a required field.",
+    "api/src/conditions.ts: add pure functions. `newProfileItemCondition()` = attribute_not_exists(#id), with no values. `currentNameCondition(nameKey)` = attribute_exists(#id) AND #nameKey = :nameKey. `nameOwnerCondition(userId)` = attribute_exists(#id) AND #userId = :userId. `isTransactionConflict(error)` is true for a cancelled transaction with the reason code 'TransactionConflict', and also for a single write that fails with the error name TransactionConflictException. `failedConditionIndexes(error)` returns the indexes whose CancellationReasons Code is 'ConditionalCheckFailed' for a TransactionCanceledException, and undefined for any other error. No ConditionCheck operations, so no extra IAM action is needed.",
+    "api/src/aws.ts and api/src/config.ts: add `profilesTableName: process.env.PROFILES_TABLE_NAME ?? 'profiles'` and a DynamoProfileStore using TransactWriteCommand and BatchGetCommand from @aws-sdk/lib-dynamodb (an existing package). createUserWithName runs one transaction: [Put users user + newUserCondition, Put profiles user#id + newProfileItemCondition, Put profiles name#key {userId} + newProfileItemCondition]. A failure at index 0 becomes EmailTakenError, at index 2 NameTakenError. claim runs a first claim as [Put user# (new item), Put name#new (new item)]. A rename runs [Put user# + currentNameCondition(previous.nameKey), Put name#new (new item), Delete name#old + nameOwnerCondition(userId)]. If only the case changes (same key), it runs a single conditional Put on user#, because DynamoDB rejects two operations on one item. Every write here, the transactions as well as the single Puts on user# and users, goes through `withConflictRetry`: when `isTransactionConflict` says that another request was writing the same item, it sends the same write again, at most 3 times with a short fixed wait, and then throws BusyError. The API turns BusyError into 409 'Someone else is changing this right now. Try again.', so it never surfaces as a 500. At a login, the next name is tried instead. freeKeys reads with ConsistentRead, and keys left in UnprocessedKeys count as taken (the safe default). api/src/index.ts passes `profiles: new DynamoProfileStore()`.",
+    "api/src/profiles.ts (new, Injectable ProfileService). `ensureName(userId)`: up to MAX_CLAIM_ATTEMPTS times, read the profile and return its name if it has one. Otherwise go through rounds 1..MAX_NAME_ROUNDS, and claim a candidate whose key is in freeKeys: in round 1 one picked at random, so that people who log in for the first time at the same moment rarely want the same one, and in the numbered rounds the first. On NameTakenError, try again. On ProfileChangedError, re-read and return the stored name, so two simultaneous logins get the same name. When everything is used up, return undefined: the user is logged in without a name, and the next login tries again. Only real database errors make the login fail. `get(user)` returns exactly { name: profile?.name ?? null, email: user.email }. `rename(user, input)` returns 409 'This name is already taken.' for NameTakenError, 409 'Your name was changed in another request. Reload and try again.' for ProfileChangedError, and does nothing if the name is unchanged.",
+    "api/src/auth.ts and api/src/app.ts: zod `nameSchema` = z.string().max(200).transform(normalizeName).refine(isValidName, \"Use 2 to 40 letters, digits, spaces or . ' - _, with at least one letter.\"). `registerSchema` = authSchema.extend({ name: nameSchema.optional() }). Invalid input still gets a 400 before countAttempt. `AuthService.register(email, password, name?)`: always hashes once. Without a name it calls users.put exactly as today. With a name it calls profiles.createUserWithName and maps NameTakenError to ConflictException('This name is already taken.') and EmailTakenError to the existing 401 'Unable to create account'. In login(), after the password check and the account counter clear, call ensureName(user.id) before issuing the token. The response stays { user }. Add a ProfileController with `@Get('api/profile')` and `@Patch('api/profile')`, both @UseGuards(AuthGuard), using only request.user (no id parameter). The PATCH body is z.object({ name: nameSchema }).strict(). Register ProfileService and a PROFILES provider in NotesModule.",
+    "web/stores/notes.ts: `login(email, password, register, name?)` adds `name` to the register body only if name.trim() is not empty, so the body stays { email, password } as today. Add `profile` ref ({ userId, name, email }), `nameError` ref, `loadProfile()` (through api(), so a 401 marks the login as expired; it remembers userId before the request and throws the answer away if a different user is signed in by the time it arrives), `ensureProfile()` (loads only if profile?.userId !== userId, never throws), `saveName(name)` (PATCH, returns a boolean, updates profile.name, and sets nameError on failure without touching the typed value), and the pure function `nameErrorMessage(e)`: 409 → the API message ('This name is already taken.' or the changed-in-another-request text); 400 whose data.details has an entry starting with 'name:' → the rules text; anything else → undefined. saveName fills that gap: for everything else, for instance no connection or a 500, it sets nameError to 'Your name could not be saved. Try again.'. A 401 sets no text here, since the bar about the expired login already appears. authErrorMessage uses nameErrorMessage first, so the other messages stay the same. login(), logout() and the other-user branch of checkLogin() clear `profile`.",
+    "web/pages/login.vue: when `register` is on, show 'Name (optional)' with the hint 'Leave it empty and a name is chosen for you.', maxlength 40, and pass it to store.login. The refs are not reset on failure, so the typed name stays. web/components/AppHeader.vue: watch [authStatus, userId] (immediate) and call store.ensureProfile(), but only while authStatus is 'in'. With 'unknown' or 'out' no profile request is sent. Replace 'Logged in' with <NuxtLink to='/profile'>{{ store.profile?.name ?? 'Profile' }}</NuxtLink>, as text interpolation only, never v-html.",
+    "web/pages/profile.vue (new): definePageMeta({ middleware: 'auth' }), useAsyncData('profile', () => Promise.all([store.loadProfile(), store.load()]), { server: false }). It has a name form in its own component with `:key=\"store.userId\"` (a local ref filled from profile.name, then store.saveName, with nameError shown in role=alert). When checkLogin() notices on returning to the tab that someone else has signed in, the key changes, and the form is built again with the new person's name. Then the email with the hint 'Only you can see this', and NoteCard for each store.notes with the same edit and remove wiring as index.vue. All text is interpolated. web/assets/main.css: small profile and header-link styles."
+  ],
+  "files_to_change": [
+    "api/src/names.ts",
+    "api/src/names.test.ts",
+    "api/src/name-list.ts",
+    "api/src/profiles.ts",
+    "api/src/types.ts",
+    "api/src/conditions.ts",
+    "api/src/conditions.test.ts",
+    "api/src/aws.ts",
+    "api/src/config.ts",
+    "api/src/index.ts",
+    "api/src/auth.ts",
+    "api/src/app.ts",
+    "api/src/app.test.ts",
+    "web/stores/notes.ts",
+    "web/stores/notes.test.ts",
+    "web/pages/login.vue",
+    "web/pages/profile.vue",
+    "web/components/AppHeader.vue",
+    "web/assets/main.css"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/names.test.ts",
+      "title": "normalizes with NFKC, trims and joins spaces, and compares names ignoring case"
+    },
+    {
+      "file": "api/src/names.test.ts",
+      "title": "accepts 2 to 40 letters of any language, digits, spaces and . ' - _ with at least one letter"
+    },
+    {
+      "file": "api/src/names.test.ts",
+      "title": "rejects invisible characters, tabs, symbols, names without a letter and the reserved names You and Unnamed user"
+    },
+    {
+      "file": "api/src/names.test.ts",
+      "title": "has 60 valid, distinct, unreserved names in the list and numbers them from 2 when the list is used up"
+    },
+    {
+      "file": "api/src/conditions.test.ts",
+      "title": "claims a profile item only if it does not exist, without expression values"
+    },
+    {
+      "file": "api/src/conditions.test.ts",
+      "title": "changes a name only if the stored name key is still the read one"
+    },
+    {
+      "file": "api/src/conditions.test.ts",
+      "title": "frees a name only if it belongs to the user"
+    },
+    {
+      "file": "api/src/conditions.test.ts",
+      "title": "reports which conditions failed in a cancelled transaction and nothing for other errors"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "registers with a name in one step and answers 409 without an account for a taken name"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 401 Unable to create account when both the email and the name are taken"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "registers without a name exactly as before"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 400 for an invalid name at registration and on PATCH, without counting an attempt"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "gives an account without a name a free name at login and never changes it later"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "gives Frodo 2 when every name in the list is taken"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "tries another name when another request takes the chosen one, up to the limit"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "gives two simultaneous logins of a new account the same saved name"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "gives a name to exactly one of two users claiming it at the same moment"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "frees the old name after a change so another user can take it"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "changes only the case of a name without freeing it"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns only the logged-in user's own name and email and requires a login"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "never lets one user read or change another user's profile"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "sends the name at registration only when one is typed"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "shows readable messages for a taken or invalid name"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "loads the profile once per user and clears it on logout or another login"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "saves a new name and keeps the profile unchanged when saving fails"
+    },
+    {
+      "file": "api/src/names.test.ts",
+      "title": "rejects letters that are invisible, such as U+3164, U+FFA0 and U+115F"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "repeats a conflicting write a few times and then answers a readable 409"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "logs in without a name when no name could be claimed"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "ignores a profile that arrives after another user has signed in"
+    }
+  ],
+  "existing_tests_to_change": [],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "The email leaks to another user through the profile, or another user's profile is read or changed by id",
+        "covered_by": "Step 7: the routes use only request.user and take no id. GET returns exactly { name, email }. Test 'never lets one user read or change another user's profile' and test 'returns only the logged-in user's own name and email and requires a login' (exact toEqual, 401 without a login)."
+      },
+      {
+        "risk": "Two users get the same name at the same moment, or a rename leaves the old name blocked or orphaned",
+        "covered_by": "Steps 4–5: conditional transactions. Tests 'gives a name to exactly one of two users claiming it at the same moment', 'frees the old name after a change so another user can take it' and the conditions.test.ts tests. The fake could hide a wrong condition, so the person committing must also try two simultaneous claims against LocalStack (ticket requirement, done by hand)."
+      },
+      {
+        "risk": "A failed registration leaves an account or a blocked name behind",
+        "covered_by": "Step 5: a single transaction for user, user# and name#. Tests 'registers with a name in one step and answers 409 without an account for a taken name' and 'answers 401 Unable to create account when both the email and the name are taken' check that no items are left."
+      },
+      {
+        "risk": "A name contains code, invisible characters or very large input",
+        "covered_by": "Step 1: an allowlist character class, 200-character raw cap and 40-code-point cap, plus the existing 10 kb body limit. Steps 9–10: names are rendered only by interpolation. Tests in names.test.ts reject \\p{Cf}, tabs and symbols."
+      },
+      {
+        "risk": "The MCP server's registration contract (401 'Unable to create account') breaks",
+        "covered_by": "Step 7 keeps the no-name path unchanged and gives the email error priority. The existing test 'answers 401 Unable to create account for an existing email and keeps the stored password' still passes, as does the new test for both taken."
+      },
+      {
+        "risk": "Name enumeration through registration and unbounded work per login",
+        "covered_by": "Accepted by the ticket. Name errors on registration count against the existing attempt limit (countAttempt runs before the transaction). MAX_NAME_ROUNDS=20 and MAX_CLAIM_ATTEMPTS=5 bound the work, covered by test 'tries another name when another request takes the chosen one, up to the limit'."
+      },
+      {
+        "risk": "Look-alike letters from other alphabets imitate a name",
+        "covered_by": "A known limit, not mitigated. It goes in the README after the run, as the ticket says."
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "POST /api/auth/register accepts an optional name; a taken name answers 409 'This name is already taken.' and creates no account",
+      "how_verified": "api/src/app.test.ts 'registers with a name in one step and answers 409 without an account for a taken name'"
+    },
+    {
+      "criterion": "Email and name both taken → 401 'Unable to create account'; without a name registration is unchanged",
+      "how_verified": "'answers 401 Unable to create account when both the email and the name are taken', 'registers without a name exactly as before', plus the unchanged existing registration tests"
+    },
+    {
+      "criterion": "A login gives a user without a name a free name and saves it; later logins never change it",
+      "how_verified": "'gives an account without a name a free name at login and never changes it later'"
+    },
+    {
+      "criterion": "All names in the list taken → a number is added, starting with Frodo 2; a lost race retries a fixed number of times",
+      "how_verified": "'gives Frodo 2 when every name in the list is taken', 'tries another name when another request takes the chosen one, up to the limit', and names.test.ts 'has 60 valid, distinct, unreserved names in the list and numbers them from 2 when the list is used up'"
+    },
+    {
+      "criterion": "Two logins at the same moment both succeed with the same saved name",
+      "how_verified": "'gives two simultaneous logins of a new account the same saved name'"
+    },
+    {
+      "criterion": "GET /api/profile returns the user's own name and email; PATCH changes only the name; both require a login",
+      "how_verified": "'returns only the logged-in user's own name and email and requires a login', 'never lets one user read or change another user's profile'"
+    },
+    {
+      "criterion": "Changing a name frees the old one; two simultaneous claims give the name to exactly one user",
+      "how_verified": "'frees the old name after a change so another user can take it', 'changes only the case of a name without freeing it', 'gives a name to exactly one of two users claiming it at the same moment', the conditions.test.ts tests, and a manual LocalStack check before committing"
+    },
+    {
+      "criterion": "Invalid names get 400 (characters, length, normalization, reserved names)",
+      "how_verified": "'answers 400 for an invalid name at registration and on PATCH, without counting an attempt' and the names.test.ts tests"
+    },
+    {
+      "criterion": "The registration form has an optional name field explaining that a name is chosen if left empty",
+      "how_verified": "Store test 'sends the name at registration only when one is typed'. The label text in login.vue is checked in review (components have no tests)."
+    },
+    {
+      "criterion": "The header shows the user's name linking to /profile",
+      "how_verified": "Store test 'loads the profile once per user and clears it on logout or another login'. The AppHeader markup is checked in review."
+    },
+    {
+      "criterion": "/profile requires a login and shows the name with a way to change it, the email with 'Only you can see this', and editable, deletable notes",
+      "how_verified": "Store test 'saves a new name and keeps the profile unchanged when saving fails'. The middleware: 'auth' setting and the reuse of NoteCard with the existing store.update and store.remove are checked in review. The existing store tests cover update and remove."
+    },
+    {
+      "criterion": "A taken or invalid name shows a readable message and keeps the typed name",
+      "how_verified": "Store tests 'shows readable messages for a taken or invalid name' and 'saves a new name and keeps the profile unchanged when saving fails'. The page refs are not reset (checked in review)."
+    },
+    {
+      "criterion": "Token and GET /api/auth/me unchanged; PROFILES_TABLE_NAME defaults to profiles",
+      "how_verified": "The existing auth tests keep passing unchanged. The config.ts default is checked in review."
+    }
+  ]
+}

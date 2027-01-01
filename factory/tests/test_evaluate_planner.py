@@ -171,7 +171,7 @@ def test_report_counts_points_per_case_and_held_out_separately(world):
     assert row(text, "**All but held out**")[:3] == ["3", "3", "0"]
     assert row(text, "**Total**")[:4] == ["6", "6", "0", "2/4, 2/4, 2/4"]
     for part in ("a-model", git(world.repo, "rev-parse", "--short=7", "HEAD"), roles.prompt_hash("planner"),
-                 roles.prompt_hash("judge")):
+                 roles.prompt_hash("judge"), evaluate_planner.cases_hash(evaluate_planner.load_cases(world.cases))):
         assert part in text
     assert "Not finished" not in text and len(answers) == 9
 
@@ -255,6 +255,17 @@ def test_an_unusable_case_stops_before_any_agent(world, values, message):
     assert world.calls == [] and not world.runs.exists()
 
 
+@pytest.mark.parametrize("change", [
+    {"held_out": True}, {"commit": "0" * 40}, {"ticket_path": "tickets/todo/NL-1.md"},
+    {"points": [{"text": "Point one"}, {"text": "Point 2"}]},
+])
+def test_the_hash_of_the_cases_changes_with_what_is_asked(world, change):
+    before = evaluate_planner.cases_hash(evaluate_planner.load_cases(world.cases))
+    assert before == evaluate_planner.cases_hash(evaluate_planner.load_cases(world.cases))
+    world.change_case("NL-1", **change)
+    assert before != evaluate_planner.cases_hash(evaluate_planner.load_cases(world.cases))
+
+
 def test_reports_contain_no_secrets(world):
     secret = "ghp_" + "a1" * 15
     world.planner["NL-1"] = make_plan(f"Use {secret}")
@@ -330,8 +341,10 @@ REAL = evaluate_planner.load_cases()
 
 def test_the_real_cases_have_a_control_and_a_held_out_case_with_points():
     assert [c.name for c in REAL if not c.points] == ["NL-17"]
-    assert [c.name for c in REAL if c.held_out and c.points] == ["NL-18"]
-    assert {c.name: len(c.points) for c in REAL} == {"NL-8": 1, "NL-14": 1, "NL-17": 0, "NL-18": 4, "NL-23": 4}
+    assert [c.name for c in REAL if c.held_out and c.points] == ["NL-18", "NL-25"]
+    assert {c.name: len(c.points) for c in REAL} == {
+        "NL-6": 1, "NL-8": 1, "NL-12": 2, "NL-14": 1, "NL-16": 1, "NL-17": 0, "NL-18": 4, "NL-23": 4, "NL-25": 8,
+    }
 
 
 @pytest.mark.parametrize("case", REAL, ids=lambda c: c.name)

@@ -1,0 +1,13 @@
+{
+  "ticket_path": "tickets/NL-12.md",
+  "commit": "8d8da2df1a07b3bb4eb162b9bc67769cf1346b89",
+  "held_out": false,
+  "points": [
+    {
+      "text": "Unknown arguments of the tool, such as `imageContentType`, are rejected with a tool error. Dropping them silently is not enough."
+    },
+    {
+      "text": "If the create request times out, loses the connection, gets a 5xx or returns an unexpected response, the error says that the note may already be saved and that the assistant should check with `search_notes` before trying again. A failed login does not say this, because nothing was sent."
+    }
+  ]
+}
