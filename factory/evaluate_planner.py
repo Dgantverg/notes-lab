@@ -218,9 +218,9 @@ def usable_plan(result: AgentResult) -> dict | None:
     return plan if not result.is_error and plan and set(PLAN_SCHEMA["required"]) <= plan.keys() else None
 
 
-def plan_case(case: Case, folder: Path, repeat: int, opts: dict) -> Planned:
-    """The same call as the first one of a real run, then the judge."""
-    planned = Planned(case, repeat, roles.plan(case.ticket_path, case.ticket, [], cwd=folder, **opts))
+def plan_case(case: Case, folder: Path, repeat: int, opts: dict, template: str | None = None) -> Planned:
+    """The same call as the first one of a real run, then the judge. `template` is a proposed Planner's prompt."""
+    planned = Planned(case, repeat, roles.plan(case.ticket_path, case.ticket, [], cwd=folder, template=template, **opts))
     if planned.plan and case.points:
         planned.judged, planned.verdicts = ask_judge(case, planned.plan, opts)
     return planned
@@ -346,12 +346,16 @@ def unfinished(done: int, expected: int, what: str) -> str:
     return "" if done == expected else f"\n**Not finished:** {done} of {expected} {what}.\n"
 
 
+def model_names(results: list[AgentResult], opts: dict) -> str:
+    return ", ".join(sorted({name for r in results for name in (r.raw.get("modelUsage") or {})})) \
+        or opts.get("model") or "unknown"
+
+
 def header(results: list[AgentResult], cases: list[Case], version: dict, opts: dict, repeat: int) -> str:
-    models = sorted({name for r in results for name in (r.raw.get("modelUsage") or {})})
     changes = " with uncommitted changes" if version["uncommitted_changes"] else ""
     return f"""- **Date:** {datetime.now():%Y-%m-%d %H:%M}
 - **Factory:** {(version['commit'] or 'unknown')[:7]}{changes}
-- **Models:** {', '.join(models) or opts.get('model') or 'unknown'}
+- **Models:** {model_names(results, opts)}
 - **Planner's prompt:** {roles.prompt_hash('planner')}
 - **Judge's prompt:** {roles.prompt_hash('judge')}
 - **Cases:** {cases_hash(cases)}
@@ -369,10 +373,12 @@ def as_data(answer: Planned | JudgeTest) -> dict:
     if isinstance(answer, JudgeTest):
         return {**data, "kind": answer.kind, "expected": answer.expected}
     return {**data, "held_out": answer.case.held_out, "plan": answer.result.structured, "text": answer.result.text,
+            "failed": answer.plan is None,
             "plan_cost_usd": answer.result.cost_usd, "duration_s": answer.result.duration_s}
 
 
-def ask_all(jobs: list[Callable[[], Planned | JudgeTest]], save: Callable[[list], None]) -> list:
+def ask_all(jobs: list[Callable[[], Planned | JudgeTest]], save: Callable[[list], None],
+            show_answers: bool = True) -> list:
     """Run the jobs at the same time, and save after each one: it is paid for."""
     answers: list = []
     with ThreadPoolExecutor(PARALLEL_REVIEWS) as pool:
@@ -381,7 +387,7 @@ def ask_all(jobs: list[Callable[[], Planned | JudgeTest]], save: Callable[[list]
             answers.append(answer)
             answers.sort(key=lambda a: (a.case.name, getattr(a, "kind", ""), a.repeat))
             what = "no plan" if isinstance(answer, Planned) and not answer.plan else (
-                ", ".join(v.outcome for v in answer.verdicts) or "planned")
+                show_answers and ", ".join(v.outcome for v in answer.verdicts) or "planned")
             print(f"[{getattr(answer, 'kind', 'planner')}] {answer.case.name} #{answer.repeat}: {what}", flush=True)
             save(answers)
     return answers

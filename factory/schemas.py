@@ -136,6 +136,25 @@ JUDGE_SCHEMA = {
     "required": ["answers"],
 }
 
+IMPROVER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rules": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "points": {"type": "array", "items": {"type": "integer"}},
+                    "why": {"type": "string"},
+                },
+                "required": ["text", "points", "why"],
+            },
+        },
+    },
+    "required": ["rules"],
+}
+
 SECURITY_SCHEMA = {
     "type": "object",
     "properties": {

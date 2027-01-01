@@ -11,6 +11,7 @@ Usage, from the repository root:
     python3 -m factory metrics factory/runs/<run>
     python3 -m factory eval [--check]
     python3 -m factory eval planner [--repeat 3] [--judge | --check]
+    python3 -m factory improve planner
 
 `run` asks for approval in the terminal when it has one. Without a terminal
 (e.g. started from a chat or CI) it stops after planning and prints the
@@ -441,6 +442,16 @@ def cmd_eval(args) -> int:
         return 2
 
 
+def cmd_improve(args) -> int:
+    from . import evaluate, improve  # they import this module
+
+    try:
+        return improve.improve(REPO, RUNS, _agent_opts(args))
+    except evaluate.CaseError as error:
+        print(f"No agent was started. {error}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="factory", description="Ticket -> tested code pipeline.")
     parser.add_argument("--model", help="model for all agents (default: the default Claude model)")
@@ -484,6 +495,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--judge", action="store_true", help="planner: test the judge with plans whose answers are known")
     p.set_defaults(func=cmd_eval)
 
+    p = sub.add_parser("improve", help="propose rules for the Planner's prompt and measure them; changes no prompt "
+                                       "(costs money)")
+    p.add_argument("what", choices=["planner"])
+    p.set_defaults(func=cmd_improve)
+
     args = parser.parse_args(argv)
     if args.func is cmd_eval:
         if args.what != "planner" and (args.judge or args.repeat is not None):
@@ -492,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--judge and --check cannot be combined")
         if args.repeat is not None and args.repeat < 1:
             parser.error("--repeat must be at least 1")
-    runs_agents = args.func in (cmd_run, cmd_approve, cmd_feedback, cmd_eval)
+    runs_agents = args.func in (cmd_run, cmd_approve, cmd_feedback, cmd_eval, cmd_improve)
     if project.OPEN_TICKETS and runs_agents:
         print(f"The factory cannot run agents yet. Open tickets: {', '.join(project.OPEN_TICKETS)} "
               "(see factory/project.py).", file=sys.stderr)
