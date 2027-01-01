@@ -1,0 +1,10 @@
+{
+  "ticket_path": "tickets/NL-8.md",
+  "commit": "533c32566c85c3ea82e9a597327ca79c25fe4d22",
+  "held_out": false,
+  "points": [
+    {
+      "text": "The note is always saved first, and files are deleted from S3 only afterwards, also when a pending upload is replaced and when an upload fails. If saving fails, nothing has been deleted."
+    }
+  ]
+}

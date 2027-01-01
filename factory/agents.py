@@ -205,8 +205,7 @@ def build_command(
         # The tools that exist for this role. The next option says how they may be used.
         "--tools",
         ",".join(dict.fromkeys(rule.partition("(")[0] for rule in allowed_tools)),
-        "--allowedTools",
-        *allowed_tools,
+        *(["--allowedTools", *allowed_tools] if allowed_tools else []),
         # Anything not in allowed_tools is denied rather than prompting:
         # there is no human at the keyboard inside an agent run.
         "--permission-mode",

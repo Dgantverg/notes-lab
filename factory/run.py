@@ -10,6 +10,7 @@ Usage, from the repository root:
     python3 -m factory reject factory/runs/<run> --reason "..."
     python3 -m factory metrics factory/runs/<run>
     python3 -m factory eval [--check]
+    python3 -m factory eval planner [--repeat 3] [--judge | --check]
 
 `run` asks for approval in the terminal when it has one. Without a terminal
 (e.g. started from a chat or CI) it stops after planning and prints the
@@ -376,7 +377,7 @@ def cmd_run(args) -> int:
         return 2
     run_dir = RUNS / f"{ticket_path.stem}_{datetime.now():%Y%m%d-%H%M%S}"
     run_dir.mkdir(parents=True)
-    state = st.new_state(ticket, ticket_text)
+    state = {**st.new_state(ticket, ticket_text), **workspace.code_version(REPO)}
     st.save(run_dir, state)
     do_plan(run_dir, state, args)
     if state["status"] == "failed":
@@ -428,9 +429,12 @@ def cmd_metrics(args) -> int:
 
 
 def cmd_eval(args) -> int:
-    from . import evaluate  # imports this module
+    from . import evaluate, evaluate_planner  # they import this module
 
     try:
+        if args.what == "planner":
+            return evaluate_planner.evaluate(REPO, RUNS, _agent_opts(args), args.repeat or evaluate_planner.REPEAT,
+                                             judge_only=args.judge, check_only=args.check)
         return evaluate.evaluate(REPO, RUNS, _agent_opts(args), args.check)
     except evaluate.CaseError as error:
         print(f"No agent was started. {error}", file=sys.stderr)
@@ -472,11 +476,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("run_dirs", type=Path, nargs="+")
     p.set_defaults(func=cmd_metrics)
 
-    p = sub.add_parser("eval", help="measure whether the reviewers catch prepared bad changes (costs money)")
-    p.add_argument("--check", action="store_true", help="only check that the cases still fit the code; free")
+    p = sub.add_parser("eval", help="measure the reviewers, or the Planner with `eval planner` (costs money)")
+    p.add_argument("what", nargs="?", choices=["planner"],
+                   help="plan past tickets again, instead of asking the reviewers about prepared bad changes")
+    p.add_argument("--check", action="store_true", help="only check that the cases can be used; free")
+    p.add_argument("--repeat", type=int, metavar="N", help="planner: how often each case is asked (default: 3)")
+    p.add_argument("--judge", action="store_true", help="planner: test the judge with plans whose answers are known")
     p.set_defaults(func=cmd_eval)
 
     args = parser.parse_args(argv)
+    if args.func is cmd_eval:
+        if args.what != "planner" and (args.judge or args.repeat is not None):
+            parser.error("--judge and --repeat need `eval planner`")
+        if args.judge and args.check:
+            parser.error("--judge and --check cannot be combined")
+        if args.repeat is not None and args.repeat < 1:
+            parser.error("--repeat must be at least 1")
     runs_agents = args.func in (cmd_run, cmd_approve, cmd_feedback, cmd_eval)
     if project.OPEN_TICKETS and runs_agents:
         print(f"The factory cannot run agents yet. Open tickets: {', '.join(project.OPEN_TICKETS)} "

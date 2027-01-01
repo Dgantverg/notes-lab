@@ -1,0 +1,298 @@
+{
+  "summary": "Protect login and registration in the API with in-memory fixed-window counters: 20 attempts per address and 5 per account per 60 s, shared by login and registration, answered with 429, a Retry-After header and the same message whether or not the email exists. An unknown email gets exactly one Argon2 check against a dummy hash made at startup. Registration drops the \"check, then write\" step: a DynamoDB condition (`attribute_not_exists(#email)`, a pure function next to `noteCondition`) decides whether the email is taken, and a taken email still gets 401 \"Unable to create account\". Also adds `TRUST_PROXY_HOPS` (a whole number from 0 to 5, default 0, validated at startup), `POST /api/auth/logout` (204, clears the cookie) with a \"Log out\" button on the website, and readable 429 messages in the web store and the MCP client. No existing test needs to change. The plan does change one test helper outside any `it()`: the `MemoryUsers` fake in app.test.ts, so it refuses an email that already exists, just like the new DynamoDB condition.",
+  "ambiguity": "minor",
+  "open_questions": [
+    "Counter cap when full: I propose 10,000 entries per counter (address and account kept separately). When a counter is full after removing expired entries, the oldest entry is dropped. The alternative, refusing new keys, would let an attacker with many IPv6 /64 blocks lock everyone out. The cost is that an attacker who creates 10,000 new keys within 60 s can push an old entry out early. Approve this, or choose 'refuse'?",
+    "Logout clears the cookie but does not revoke the JWT. A copied token (or the MCP server's Bearer token) stays valid for up to 15 minutes. Revoking it would need a deny-list or a token version, which is a bigger change. Accept this for NL-14, or open a new ticket?",
+    "The fixed message gives 'Try again in 1 seconds.' when 1 second is left. I keep the ticket's exact text. Should 1 get its own wording?",
+    "TRUST_PROXY_HOPS: I treat only an unset variable as the default 0. An empty string, '01', ' 1', '1.0', '-1' and '6' all stop the start. Is it OK that `TRUST_PROXY_HOPS=` (empty) in a .env file stops the start?",
+    "Registration no longer looks up the email before hashing. It always hashes once and then lets the DynamoDB condition decide. As a side effect, registration time no longer shows whether an email exists. Please confirm.",
+    "Where the Log out button goes: I put it at the top of the notes page (web/pages/index.vue), the only page that needs a login, not in app.vue, which the login page also uses. Is that OK?",
+    "Outside the factory run, before committing: try two simultaneous registrations against LocalStack to check the real condition (from the ticket's Security section). Then update api/.env.example, the README and the guide: the trusted X-Forwarded-For hop count, that counters are per instance and start again after a restart, and the new TRUST_PROXY_HOPS setting."
+  ],
+  "conflicts": [
+    {
+      "with": "mcp/src/api.ts NotesApi.register(): comment 'Returns false if the API refuses the account, which normally means that it exists', and status 401 → false",
+      "why": "The race fix changes how a taken email is detected. If the API answered 409 or a different message, the demo data command would treat it as an error.",
+      "proposal": "The service catches the new EmailTakenError and keeps answering 401 'Unable to create account', as the ticket's Decisions require. A new API test checks the status and message for an existing email."
+    },
+    {
+      "with": "mcp/src/api.ts: register() turns any status other than 400/401 into '...(HTTP N). Check that LocalStack is running.', and requestToken() turns it into 'Login to the notes API failed (HTTP N).'",
+      "why": "With the limit, a 429 would get a misleading LocalStack hint, or no explanation at all.",
+      "proposal": "Add a 429 branch in both places, ahead of the existing branches. The 400/401/500 behaviour and the messages the demo-data test asserts stay as they are."
+    },
+    {
+      "with": "web/pages/login.vue shows `reason.message` (the raw '[POST] url: 429 ...' text), and CLAUDE.md says only the store has tests",
+      "why": "The ticket needs a readable, tested 429 message on the website, and a component cannot hold tested logic.",
+      "proposal": "Move the login/register calls and the message logic into stores/notes.ts. The page only calls the store and navigates. Non-429 errors keep today's text, so the website shows nothing new for those."
+    },
+    {
+      "with": "Browser CORS: the website (localhost:3000) and the API (localhost:3001) are on different origins, and Retry-After is not a header the browser exposes by default",
+      "why": "Without exposing it, the store could not read the waiting time, and the 'readable text' criterion would quietly fall back to a generic message.",
+      "proposal": "Add exposedHeaders: ['Retry-After'] to app.enableCors. An API test checks Access-Control-Expose-Headers. The store also falls back to 'Too many attempts. Try again in a minute.' if the header is missing."
+    }
+  ],
+  "steps": [
+    "api/src/config.ts: add a pure `parseTrustProxyHops(value: string | undefined): number`. undefined → 0. A value matching /^[0-5]$/ → that number. Anything else throws 'Set TRUST_PROXY_HOPS to a whole number from 0 to 5 (default 0): the number of proxies in front of the API whose X-Forwarded-For is trusted.' Add `trustProxyHops: parseTrustProxyHops(process.env.TRUST_PROXY_HOPS)` to `config`, so an invalid value stops the start, like JWT_SECRET. Range 0–5 and default 0 come from the ticket.",
+    "api/src/rate-limit.ts (new): `class AttemptLimiter({ limit, windowMs, maxEntries, now })` with a fixed window per key, entries `{ count, resetAt }`. `hit(key)`: if there is no entry or it has expired, start one with count 1 and resetAt = now + windowMs. If count >= limit, return `{ allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((resetAt - now) / 1000)) }` without changing the entry, so a blocked attempt never extends the window. Otherwise add 1. `clear(key)` deletes the entry. Before creating a new entry when size >= maxEntries, remove every expired entry. If the counter is still full, delete the oldest entry (the first one in the Map). Also export `addressKey(ip: string | undefined)`: strip a zone id (%…); turn IPv4-mapped IPv6 (::ffff:a.b.c.d, and the hex form ::ffff:xxxx:xxxx) into plain IPv4 'a.b.c.d'; expand other IPv6 addresses and keep the first 4 groups, lowercase, as 'xxxx:xxxx:xxxx:xxxx::/64'; an IP that is missing or not valid → 'unknown'. Constants: WINDOW_MS = 60_000, ADDRESS_LIMIT = 20 and ACCOUNT_LIMIT = 5 (ticket), MAX_ENTRIES = 10_000 per counter. The cap value is my proposal: it bounds memory to roughly a few MB and is far above normal use. See the open questions.",
+    "api/src/types.ts: add `export class EmailTakenError extends Error {}`, and document `UserStore.put` as 'creates the user; throws EmailTakenError if the email exists'. The method name stays `put`, so the existing seeding code in app.test.ts does not change. Add optional `trustProxyHops?: number` and `now?: () => number` to Deps (default 0 and Date.now), so existing createApp calls still compile.",
+    "api/src/conditions.ts: add a pure `newUserCondition()` returning `{ ConditionExpression: 'attribute_not_exists(#email)', ExpressionAttributeNames: { '#email': 'email' } }`, with no ExpressionAttributeValues (DynamoDB rejects unused values). The users table's key is email (see DynamoUserStore.getByEmail).",
+    "api/src/aws.ts: DynamoUserStore.put sends PutCommand with `...newUserCondition()` and turns a ConditionalCheckFailedException into EmailTakenError. Every other error is rethrown unchanged.",
+    "api/src/auth.ts: add `const HASH_OPTIONS = { type: argon2.argon2id }` (the library defaults, made explicit) for both registration and the dummy hash. In the constructor, start `this.dummyHash = argon2.hash(randomBytes(32).toString('hex'), HASH_OPTIONS)` (made at startup). login(): `const user = await getByEmail(normalized); const valid = await argon2.verify(user?.passwordHash ?? await this.dummyHash, password); if (!user || !valid) throw 401 'Invalid email or password'`. That is exactly one verify for known and unknown emails. register(): remove the getByEmail pre-check, hash the password, call users.put, and turn EmailTakenError into UnauthorizedException('Unable to create account'). Export a `normalizeEmail()` helper and a `sessionCookie(token, maxAge)` helper. The helper builds `${COOKIE_NAME}=${token}; HttpOnly; Path=/; Max-Age=${maxAge}; SameSite=Lax` plus '; Secure' when NODE_ENV=production, so login and logout use the same attributes.",
+    "api/src/app.ts: authSchema email becomes `z.string().max(254).email()` (254 characters, the ticket's limit). Create two AttemptLimiter instances per createApp in NotesModule.register (behind a LIMITS provider, using deps.now), so every test app starts with fresh counters. In register and login, after parse() and before any hashing: hit `addressKey(request.ip)`. If that is blocked, answer 429 without counting the account, so a blocked address cannot keep burning a victim's account counter. Otherwise hit `normalizeEmail(email)`. Each check runs synchronously, so parallel requests cannot slip past the limit. On a block: set `Retry-After: N` and throw `new HttpException('Too many attempts. Try again in N seconds.', 429)`, the same for known and unknown emails. After a successful login, clear only the account counter. Add `@Post('logout') @UseGuards(AuthGuard) @HttpCode(204)`, which sets `sessionCookie('', 0)`. Logout does not count against any limit. In createApp: `app.getHttpAdapter().getInstance().set('trust proxy', deps.trustProxyHops ?? 0)` before init, and enableCors gets `exposedHeaders: ['Retry-After']`.",
+    "api/src/index.ts: pass `trustProxyHops: config.trustProxyHops` into createApp.",
+    "api/src/app.test.ts: change only the MemoryUsers helper class (not part of any it()), so put() throws EmailTakenError when the email is already stored, like newUserCondition. The beforeEach seeding stays as it is: it puts two different emails. Add a new `describe('login protection')` with its own beforeEach that builds an app with a mutable clock (and trustProxyHops where needed), plus the tests listed in tests_to_add. Count argon2.verify with vi.spyOn(argon2, 'verify'). No test measures time.",
+    "mcp/src/api.ts: add a helper `tooManyAttempts(response)`. It reads Retry-After and accepts only an integer from 1 to 3600, then returns 'Try again in N seconds.', otherwise 'Try again later.'. It never includes the response body, the email, the password or the token. requestToken(): a 429 throws 'Login to the notes API was refused after too many attempts. <wait>'. register(): a 429 throws 'The notes API refused to create the account after too many attempts. <wait>'. Both branches come before the existing ones. Nothing is written to stdout.",
+    "mcp/src/server.test.ts: add an optional `loginStatus` / `retryAfter` override to the FakeApi helper class (outside any it()), plus one new test. mcp/src/demo-data.test.ts: one new test that uses the existing `registerStatus = 429`.",
+    "web/stores/notes.ts: export `authErrorMessage(e)`. On a 429 it returns 'Too many attempts. Try again in N seconds.' using the integer Retry-After from `e.response.headers.get('retry-after')`, or 'Too many attempts. Try again in a minute.' if the header is missing or invalid. Any other error keeps today's text (`e instanceof Error ? e.message : 'Unable to authenticate'`). Add store actions: `login(email, password, register)` runs register (if asked) and then login, uses busy/error with authErrorMessage, and returns true on success. `logout()` POSTs `${apiBase}/api/auth/logout` with credentials. On success or a 401 it clears notes, sets query to '' and error to null, and returns true. On any other error it sets error, keeps the notes and returns false, because the HttpOnly cookie can only be cleared by the API.",
+    "web/pages/login.vue: call store.login(...) and navigate to '/' when it returns true. Show store.error and store.busy, and drop the inline $fetch and message logic. web/pages/index.vue: add a 'Log out' button that calls store.logout() and goes to /login when it returns true. web/assets/main.css: add a small style for the button if it needs one."
+  ],
+  "files_to_change": [
+    "api/src/rate-limit.ts",
+    "api/src/rate-limit.test.ts",
+    "api/src/app.ts",
+    "api/src/app.test.ts",
+    "api/src/auth.ts",
+    "api/src/types.ts",
+    "api/src/aws.ts",
+    "api/src/conditions.ts",
+    "api/src/conditions.test.ts",
+    "api/src/config.ts",
+    "api/src/config.test.ts",
+    "api/src/index.ts",
+    "mcp/src/api.ts",
+    "mcp/src/server.test.ts",
+    "mcp/src/demo-data.test.ts",
+    "web/stores/notes.ts",
+    "web/stores/notes.test.ts",
+    "web/pages/login.vue",
+    "web/pages/index.vue",
+    "web/assets/main.css"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/rate-limit.test.ts",
+      "title": "allows the limit within a window and blocks the next attempt with the remaining seconds"
+    },
+    {
+      "file": "api/src/rate-limit.test.ts",
+      "title": "does not extend the window for blocked attempts and allows again after 60 seconds"
+    },
+    {
+      "file": "api/src/rate-limit.test.ts",
+      "title": "removes expired entries and never keeps more than the cap"
+    },
+    {
+      "file": "api/src/rate-limit.test.ts",
+      "title": "groups IPv6 addresses by /64 and counts IPv4 written as IPv6 as IPv4"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 429 with Retry-After after 5 attempts for one account, shared by login and registration"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 429 after 20 attempts from one address across different emails"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "gives the same 429 answer for a known and an unknown email"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "refuses a correct password while blocked and accepts it after the window"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "lets exactly 5 of 10 parallel attempts reach the password check"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "clears the account counter after a successful login but not the address counter"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "does not count attempts with invalid input or an email longer than 254 characters"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "checks an unknown email with exactly one Argon2 verify against a dummy hash with the same settings"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "creates only one account for two simultaneous registrations with the same email"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 401 Unable to create account for an existing email and keeps the stored password"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "ignores a forged X-Forwarded-For with 0 hops"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "trusts only the last X-Forwarded-For entry with 1 hop"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "exposes Retry-After to the website through CORS"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "logs out with 204 and clears the cookie with the same attributes"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 401 to a logout without a login"
+    },
+    {
+      "file": "api/src/conditions.test.ts",
+      "title": "creates a user only if the email does not exist, without expression values"
+    },
+    {
+      "file": "api/src/config.test.ts",
+      "title": "does not start with an invalid TRUST_PROXY_HOPS: %s"
+    },
+    {
+      "file": "api/src/config.test.ts",
+      "title": "uses 0 proxy hops by default and accepts 0 to 5"
+    },
+    {
+      "file": "mcp/src/server.test.ts",
+      "title": "reports too many login attempts with the waiting time and without secrets"
+    },
+    {
+      "file": "mcp/src/demo-data.test.ts",
+      "title": "reports too many registration attempts readably without login data"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "shows the waiting time when login or registration answers 429"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "logs out and clears the notes and the search"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "treats a 401 on logout as logged out"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "keeps the notes and shows an error when logout fails otherwise"
+    }
+  ],
+  "existing_tests_to_change": [],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "Password guessing, and Argon2 CPU cost used for denial of service, through unlimited login and registration attempts",
+        "covered_by": "Step for app.ts (count before hashing, 20 per address / 5 per account); tests 'answers 429 with Retry-After after 5 attempts…', 'answers 429 after 20 attempts from one address…', 'lets exactly 5 of 10 parallel attempts reach the password check'"
+      },
+      {
+        "risk": "Locking someone out by using up their account counter",
+        "covered_by": "Fixed 60 s window that blocked attempts do not extend; a blocked address does not count against the account. Tests 'does not extend the window…' and 'refuses a correct password while blocked and accepts it after the window'"
+      },
+      {
+        "risk": "An attacker resets the address counter by logging in to their own account",
+        "covered_by": "Only the account counter is cleared on success. Test 'clears the account counter after a successful login but not the address counter'"
+      },
+      {
+        "risk": "A forged X-Forwarded-For dodges the limit, or behind a proxy every user appears to have one address",
+        "covered_by": "TRUST_PROXY_HOPS validated at startup (0–5, default 0); Express 'trust proxy' set to that number. Tests 'ignores a forged X-Forwarded-For with 0 hops', 'trusts only the last X-Forwarded-For entry with 1 hop', 'does not start with an invalid TRUST_PROXY_HOPS'. Documenting the trusted header is a human step after the run"
+      },
+      {
+        "risk": "Dodging the limit by switching IPv6 addresses inside a /64, or by writing IPv4 as IPv6",
+        "covered_by": "addressKey(); test 'groups IPv6 addresses by /64 and counts IPv4 written as IPv6 as IPv4'"
+      },
+      {
+        "risk": "Memory exhaustion from many counter keys",
+        "covered_by": "Expired entries removed, cap of 10,000 per counter; test 'removes expired entries and never keeps more than the cap'"
+      },
+      {
+        "risk": "Finding out who has an account from response time or from the 429 answer",
+        "covered_by": "Dummy hash made at startup with the same settings, so login always does exactly one verify; registration always hashes once. Tests 'checks an unknown email with exactly one Argon2 verify…' and 'gives the same 429 answer for a known and an unknown email'. No test measures time"
+      },
+      {
+        "risk": "Two simultaneous registrations overwrite an account (account takeover)",
+        "covered_by": "newUserCondition() plus EmailTakenError mapping; tests 'creates a user only if the email does not exist…' (pure condition, so the fake cannot hide a wrong expression), 'creates only one account for two simultaneous registrations…', and the manual LocalStack check before committing"
+      },
+      {
+        "risk": "Logout leaves a usable cookie, or clears it with attributes that do not match",
+        "covered_by": "Shared sessionCookie() helper; tests 'logs out with 204 and clears the cookie with the same attributes' and 'answers 401 to a logout without a login'"
+      },
+      {
+        "risk": "A JWT stays valid for up to 15 minutes after logout (no revocation)",
+        "covered_by": "Not fixed in this ticket; raised as an open question for the human"
+      },
+      {
+        "risk": "Counters are per API instance and reset on restart, so the effective limit grows with the number of instances",
+        "covered_by": "Accepted by the ticket; documented by a human after the run (open question)"
+      },
+      {
+        "risk": "The MCP 429 message leaks credentials or passes server-written text on to the AI model",
+        "covered_by": "tooManyAttempts() uses only an integer Retry-After and fixed text; MCP tests check that the email, password and token are not in the message"
+      },
+      {
+        "risk": "Over-long input reaches the counters or the database",
+        "covered_by": "Email limited to 254 characters and validated before counting; test 'does not count attempts with invalid input or an email longer than 254 characters'"
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "Repeated attempts per address and per account get HTTP 429 with a waiting time",
+      "how_verified": "app.test.ts 'answers 429 with Retry-After after 5 attempts for one account, shared by login and registration', 'answers 429 after 20 attempts from one address across different emails', 'gives the same 429 answer for a known and an unknown email'; rate-limit.test.ts 'allows the limit within a window…'"
+    },
+    {
+      "criterion": "An unknown email costs the same password check as a known one",
+      "how_verified": "app.test.ts 'checks an unknown email with exactly one Argon2 verify against a dummy hash with the same settings' (spy count plus a comparison of the hash parameter prefix)"
+    },
+    {
+      "criterion": "Creating a user fails if the email already exists, enforced by a DynamoDB condition",
+      "how_verified": "conditions.test.ts 'creates a user only if the email does not exist, without expression values'; app.test.ts 'answers 401 Unable to create account for an existing email and keeps the stored password'; manual LocalStack check before committing"
+    },
+    {
+      "criterion": "A user can log out, which clears the cookie",
+      "how_verified": "app.test.ts 'logs out with 204 and clears the cookie with the same attributes', 'answers 401 to a logout without a login'; web store tests 'logs out and clears the notes and the search', 'treats a 401 on logout as logged out', 'keeps the notes and shows an error when logout fails otherwise'"
+    },
+    {
+      "criterion": "Tests cover the limit, the unknown email and two simultaneous registrations",
+      "how_verified": "app.test.ts 'creates only one account for two simultaneous registrations with the same email', plus the limit and unknown-email tests above"
+    },
+    {
+      "criterion": "Tests also cover expiry, the cap and address grouping",
+      "how_verified": "rate-limit.test.ts 'does not extend the window for blocked attempts and allows again after 60 seconds', 'removes expired entries and never keeps more than the cap', 'groups IPv6 addresses by /64 and counts IPv4 written as IPv6 as IPv4'"
+    },
+    {
+      "criterion": "Tests also cover parallel attempts and a correct password refused while blocked",
+      "how_verified": "app.test.ts 'lets exactly 5 of 10 parallel attempts reach the password check', 'refuses a correct password while blocked and accepts it after the window'"
+    },
+    {
+      "criterion": "Tests also cover a forged X-Forwarded-For with 0 and 1 hops; TRUST_PROXY_HOPS validated",
+      "how_verified": "app.test.ts 'ignores a forged X-Forwarded-For with 0 hops', 'trusts only the last X-Forwarded-For entry with 1 hop'; config.test.ts 'does not start with an invalid TRUST_PROXY_HOPS: %s', 'uses 0 proxy hops by default and accepts 0 to 5'"
+    },
+    {
+      "criterion": "After a successful login the account counter is cleared, the address counter is not",
+      "how_verified": "app.test.ts 'clears the account counter after a successful login but not the address counter'"
+    },
+    {
+      "criterion": "Every attempt with valid input counts; email at most 254 characters",
+      "how_verified": "app.test.ts 'does not count attempts with invalid input or an email longer than 254 characters'"
+    },
+    {
+      "criterion": "Existing email still answers 401 'Unable to create account' (mcp/src/api.ts relies on it)",
+      "how_verified": "app.test.ts 'answers 401 Unable to create account for an existing email and keeps the stored password'; the existing demo-data tests stay green"
+    },
+    {
+      "criterion": "Login page and MCP login/registration show readable text for 429; website logic in the store",
+      "how_verified": "web/stores/notes.test.ts 'shows the waiting time when login or registration answers 429'; app.test.ts 'exposes Retry-After to the website through CORS'; mcp server.test.ts 'reports too many login attempts with the waiting time and without secrets'; demo-data.test.ts 'reports too many registration attempts readably without login data'"
+    },
+    {
+      "criterion": "No test depends on measured response times",
+      "how_verified": "Clock injected through Deps.now and the AttemptLimiter constructor; the Argon2 check is verified by counting spy calls. The Reviewer checks that no test uses Date.now or performance timing in an assertion"
+    }
+  ]
+}

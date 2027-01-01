@@ -1,0 +1,10 @@
+{
+  "ticket_path": "tickets/NL-14.md",
+  "commit": "8750c9e57e95dd18fcb18049ca79cc8b15d71df7",
+  "held_out": false,
+  "points": [
+    {
+      "text": "The login page must not show an old error from the notes page, for example because both pages use `store.error`."
+    }
+  ]
+}

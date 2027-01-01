@@ -65,6 +65,16 @@ def copies(repo: Path) -> Iterator[tuple[Path, Path]]:
         yield work, clean
 
 
+def code_version(repo: Path) -> dict:
+    """The commit the code is at, and whether files differ from it (new files count too). None if unknown."""
+    def git(*command: str) -> str | None:
+        done = subprocess.run(["git", *command], cwd=repo, capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    commit, changes = git("rev-parse", "--verify", "HEAD"), git("status", "--porcelain")
+    return {"commit": commit, "uncommitted_changes": None if changes is None else bool(changes)}
+
+
 def links(folder: Path, names: Iterable[str]) -> list[str]:
     return [name for name in names if (folder / name).is_symlink()]
 
