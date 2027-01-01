@@ -5,19 +5,23 @@ These tickets bring the agent pipeline (the "factory") into this repository, the
 <!-- board:start -->
 <!-- Written by tickets/board.py. Do not edit by hand. -->
 
-## To do (2)
+## To do (5)
 
 | Ticket | Title | Depends on | Built by | Can start |
 | --- | --- | --- | --- | --- |
-| [NL-26](todo/NL-26.md) | Share notes and show who posted them | [NL-23](done/NL-23.md), [NL-24](done/NL-24.md), [NL-25](done/NL-25.md) | Factory | Ready |
+| [NL-26](todo/NL-26.md) | Share notes and show who posted them | [NL-23](done/NL-23.md), [NL-24](done/NL-24.md), [NL-25](done/NL-25.md), [NL-32](todo/NL-32.md) | Factory | Waiting for NL-32 |
 | [NL-27](todo/NL-27.md) | Let the assistant read shared notes when asked | [NL-26](todo/NL-26.md) | Factory | Waiting for NL-26 |
+| [NL-30](todo/NL-30.md) | Add more cases to the Planner evaluation | [NL-29](done/NL-29.md) | Claude session | Ready |
+| [NL-31](todo/NL-31.md) | Propose a better prompt for the Planner | [NL-30](todo/NL-30.md) | Claude session | Waiting for NL-30 |
+| [NL-32](todo/NL-32.md) | Improve the Planner's prompt once | [NL-31](todo/NL-31.md) | Claude session | Waiting for NL-31 |
 
-## Backlog (2)
+## Backlog (3)
 
 | Ticket | Title | Depends on | Built by | Can start |
 | --- | --- | --- | --- | --- |
 | [NL-7](backlog/NL-7.md) | Share the image upload code | [NL-6](done/NL-6.md) | Factory | Ready |
 | [NL-28](backlog/NL-28.md) | Open an author's profile from a note | [NL-25](done/NL-25.md), [NL-26](todo/NL-26.md) | Factory | Waiting for NL-26 |
+| [NL-33](backlog/NL-33.md) | Show planning problems in the quality score | [NL-29](done/NL-29.md) | Claude session | Ready |
 
 ## Dependencies
 
@@ -49,6 +53,10 @@ graph LR
   NL27["NL-27<br/>Let the assistant read shared notes when asked"]:::todo
   NL28["NL-28<br/>Open an author's profile from a note"]:::backlog
   NL29["NL-29<br/>Evaluate the Planner on past tickets"]:::done
+  NL30["NL-30<br/>Add more cases to the Planner evaluation"]:::todo
+  NL31["NL-31<br/>Propose a better prompt for the Planner"]:::todo
+  NL32["NL-32<br/>Improve the Planner's prompt once"]:::todo
+  NL33["NL-33<br/>Show planning problems in the quality score"]:::backlog
   NL2 --> NL3
   NL2 --> NL4
   NL11 --> NL4
@@ -77,11 +85,16 @@ graph LR
   NL23 --> NL26
   NL24 --> NL26
   NL25 --> NL26
+  NL32 --> NL26
   NL26 --> NL27
   NL25 --> NL28
   NL26 --> NL28
   NL10 --> NL29
   NL22 --> NL29
+  NL29 --> NL30
+  NL30 --> NL31
+  NL31 --> NL32
+  NL29 --> NL33
   classDef done fill:#d3f0d9,stroke:#2f7d43,color:#12351c
   classDef todo fill:#ffe3a8,stroke:#a86a00,color:#3d2700
   classDef backlog fill:#e4e6ea,stroke:#6b7280,color:#1f2937
