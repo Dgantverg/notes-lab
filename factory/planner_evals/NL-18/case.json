@@ -1,0 +1,19 @@
+{
+  "ticket_path": "tickets/NL-18.md",
+  "commit": "c4a691c871230a84c7812f80cb731f47a650aa27",
+  "held_out": true,
+  "points": [
+    {
+      "text": "An update uses the fixed key `images/{id}.{ext}` only if the note has no `imageKey` yet. Otherwise it always uses a new random key, also when the current image is pending or failed."
+    },
+    {
+      "text": "`DynamoNoteStore.get` reads with `ConsistentRead: true`."
+    },
+    {
+      "text": "`req.body` is undefined in Express 5 when a confirm or fail request has no body, so the code must treat it as `{}`. Only saying that requests without a body keep working is not enough."
+    },
+    {
+      "text": "The website's handling of `uploadKey` is tested for creating a note and also for updating one."
+    }
+  ]
+}

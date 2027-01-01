@@ -78,6 +78,50 @@ A bad change counts as caught only if it is rejected for the right kind of reaso
 
 This is a first signal, not proof: it was one run, and the changes are small, with one clear mistake each. Mistakes hidden in a large change are harder to find.
 
+## Do the plans cover what a human had to add?
+
+`planner_evals/` holds five past tickets. Run this before and after changing the Planner's prompt or the model, and compare the two reports:
+
+```bash
+python3 -m factory --budget 2 eval planner
+```
+
+Each ticket is planned three times in a copy of the code it started from. A judge, an agent without tools, then compares each plan with the **points**: the corrections the human had to make in the real run. Every point is covered, asked as an open question, or missed. The judge must quote the plan, and Python rejects a quote that is not in it.
+
+- `--repeat 1` is a cheaper first try. `--check` is free and only tests whether the cases can be used.
+- `--judge` tests the judge itself with plans whose answers are known: the first plans of the real runs, and written plans that cover every point. Run it after changing `prompts/judge.md` or a point.
+- The report is in `factory/runs/eval_planner_<time>/`. It names the model, the commit and a hash of both prompts.
+- NL-18 is **held out**: its results are shown separately. Do not write a prompt for it, or nothing is left to test the prompt on. NL-17 has no points: it shows whether a new prompt makes simple plans worse.
+
+First result, with the prompt as it was when this evaluation was added. It is the baseline for later changes:
+
+| 1 January 2027, claude-opus-5-5, three repeats | Covered | Asked | Missed | Covered per repeat |
+|---|---|---|---|---|
+| NL-8, NL-14, NL-23 | 3 | 0 | 15 | 1 of 6, 1 of 6, 1 of 6 |
+| NL-18 (held out) | 2 | 0 | 10 | 0 of 4, 1 of 4, 1 of 4 |
+| Total | 5 | 0 | 25 | 1 of 10, 2 of 10, 2 of 10 |
+
+No plan or judgement failed, and no plan was `blocking`. Plans had 4.1 open questions on average, and the control NL-17 had none. The 15 plans cost $6.49 and the judge $0.86. Planner's prompt: `b5980f7aa5cf`, judge's prompt: `34fe677b271d`. In its own test the judge was right 60 of 60 times ($1.09).
+
+Limits:
+
+- There are only ten points, and plans differ from run to run. A change smaller than the spread between repeats says nothing.
+- A point comes from one real plan. A new plan with another design may not need it, and still counts as missed if it does not say so.
+- The judge's known plans are clear cases. Real plans can be less clear, so read the quotes.
+- The copy has no installed packages, so the Planner cannot look into them as it can in a real run. It gets today's prompt, including today's description of the code, with the old code.
+- It needs the full git history; a shallow clone has no old commits.
+
+### Add a case
+
+1. Take a finished run in `factory/runs/`. New runs save their starting `commit` in `state.json`. If `uncommitted_changes` is true, check that the commit alone has the code the Planner saw.
+2. Create `planner_evals/NL-<number>/` with `ticket.md` (`ticket_text` from `state.json`, because the ticket may have been edited since), `first_plan.json` (the first plan) and `case.json`:
+   ```json
+   { "ticket_path": "tickets/todo/NL-1.md", "commit": "<full hash>", "held_out": false, "points": [{ "text": "..." }] }
+   ```
+3. Write one point per correction in the human's feedback or approval note. Leave out proposals the human only confirmed, and matters of taste no plan could know. A test the human asked for together with a correction belongs to that correction. If the first plan already asked about a point, add `"first_plan": "asked"`.
+4. Write `covering_plan.json`: the first plan, changed so that it covers every point in other words. A case without points does not need it.
+5. Read every file for personal data and secrets: this repository is public. Then run `eval planner --check`, `eval planner --judge` and the tests.
+
 ## Try another model
 
 The agents can use any server that speaks Anthropic's Messages API, such as Ollama or LM Studio on your computer, or a hosted open model. Start with the reviewers, because they have an evaluation:
@@ -102,7 +146,7 @@ The plan approval, checks, guardrails and secret scan do not depend on the model
 |---|---|
 | `project.py` | Everything specific to notes-lab: the code and its conventions, allowed paths, hidden files, file types, check commands |
 | `run.py` | The flow and the command line |
-| `roles.py`, `prompts/` | The four agents and their permissions |
+| `roles.py`, `prompts/` | The four agents, the judge and their permissions |
 | `agents.py` | Calls `claude -p` and reads its result |
 | `guardrails.py`, `vitest.py` | Find removed, changed and skipped tests, and files outside the allowed paths |
 | `workspace.py`, `sandbox.py` | Contain the code the Builder wrote |
@@ -110,6 +154,7 @@ The plan approval, checks, guardrails and secret scan do not depend on the model
 | `schemas.py`, `state.py` | The plan and review format, and the saved state of a run |
 | `metrics.py`, `report.py` | Quality score and report |
 | `evaluate.py`, `evals/` | Measure the reviewers with prepared changes. The bad code exists only as patches and is never built or deployed |
+| `evaluate_planner.py`, `planner_evals/` | Measure the Planner with past tickets |
 
 ## Test
 

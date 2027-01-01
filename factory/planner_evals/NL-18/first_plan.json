@@ -1,0 +1,173 @@
+{
+  "summary": "Add optimistic locking to notes. Each note gets an optional `version` number. Every write after the first read (update, confirm/fail and delete) goes through a conditional `put`/`remove`. The condition is that the item still exists, still belongs to the user, and still has the version that was read. A legacy note with no `version` must still have no `version`. If the condition fails, the store throws `VersionConflictError`, and NotesService turns it into HTTP 409 before any S3 delete or upload URL. The condition builder is a pure function with its own unit test, so the fake cannot hide a wrong DynamoDB expression. The in-memory fake copies items and checks the same condition. The website shows a fixed message for 409. To stop the website's cleanup from removing another tab's upload, the API now returns `uploadKey`, and confirm/fail accept an optional `{ uploadKey }`. If that key is not the note's current pending upload, the API returns 409 and changes nothing. No existing `it()` body changes. The `MemoryNotes` fake class does change; see conflicts.",
+  "ambiguity": "minor",
+  "open_questions": [
+    "Making the website cleanup safe needs a way to say *which* upload to fail. I propose adding `uploadKey` to the POST/PATCH responses. The same key is already visible inside `uploadUrl`, so nothing new is revealed. Confirm and fail would then accept an optional body `{ uploadKey }`. Do you approve this API change? The alternative of exposing the version is ruled out by the ticket.",
+    "`uploadKey` is optional on confirm/fail so that existing tests and other callers keep working without a body. Calls without a key keep today's behaviour, apart from the version check. Should it become required in a later ticket?",
+    "Delete is also made conditional: a delete based on a stale read returns 409 instead of removing files the other request just saved. This follows the first acceptance criterion ('the request gets 409'), but the ticket only names update and confirm. Is that OK?",
+    "If confirm returns 409, the website will not call fail. The upload stays pending, and the next replacement or NL-19's cleanup removes it. The alternative is that a text edit in another tab would make this tab throw away its own image. Is that OK?",
+    "The comment inside the existing test 'deletes nothing from S3 when saving the note fails' ('The fake hands out stored objects by reference') will be out of date once the fake copies items. Per the rules it is left as is; you may want to update it after the run.",
+    "Manual check before committing (from the ticket): with LocalStack, send two simultaneous PATCH requests to one note and confirm that one gets 409. Also check that a legacy item without `version` can be updated once, and that a stale second write gets 409."
+  ],
+  "conflicts": [
+    {
+      "with": "Planner rule 'Only the code inside a test may change' vs the `MemoryNotes` class in api/src/app.test.ts (outside any it())",
+      "why": "The ticket requires 'The fake storage checks the version like DynamoDB does', and `NoteStore` gets a new optional parameter. The fake class therefore has to change. It currently also returns stored objects by reference, so two simulated requests would mutate the same object and could never conflict.",
+      "proposal": "Change only the `MemoryNotes` class. `get`, `list` and `put` will return and store `structuredClone` copies. `put` and `remove` take an optional condition and throw `VersionConflictError` if the item is missing, the `userId` differs, or `stored.version !== expectedVersion`. Every existing it() title and body stays as it is. Add one small helper outside any test: `staleRead(id)` replaces `notes.get` so that it returns a snapshot taken earlier, which simulates a request that read before another one wrote."
+    },
+    {
+      "with": "Existing test 'deletes nothing from S3 when saving the note fails', which replaces `notes.put` with a function that throws",
+      "why": "If update and confirm used a new store method such as `replace`, this test would stop going through the failing `put`. It would return 200, and it would no longer protect 'no S3 delete when the save fails'.",
+      "proposal": "Keep the method names `put`/`remove` and add an optional second parameter `condition`. The overridden `put` still throws, the test still expects 500 and an empty `removed` list, and its code is unchanged."
+    }
+  ],
+  "steps": [
+    "api/src/types.ts: add `version?: number` to `Note`, with the comment 'optimistic lock; missing on items saved before NL-18'. Add `export interface WriteCondition { userId: string; expectedVersion: number | undefined }`, where `undefined` means 'the item must have no version attribute'. Add `export class VersionConflictError extends Error {}`. Change `NoteStore` to `put(note: Note, condition?: WriteCondition)` and `remove(id: string, condition?: WriteCondition)`. Without a condition, `put` stays unconditional; only create uses that.",
+    "New file api/src/conditions.ts (pure, no AWS or config import): `noteCondition(c: WriteCondition)` returns `{ ConditionExpression, ExpressionAttributeNames, ExpressionAttributeValues }`. With a version: `attribute_exists(#id) AND #userId = :userId AND #version = :expected`, names `{#id:'id',#userId:'userId',#version:'version'}`, values `{':userId', ':expected'}`. Legacy: `attribute_exists(#id) AND #userId = :userId AND attribute_not_exists(#version)`, values contain ONLY `:userId`, because DynamoDB rejects unused expression values.",
+    "api/src/aws.ts: in `DynamoNoteStore.put` and `remove`, when a condition is given, spread `noteCondition(condition)` into `PutCommand`/`DeleteCommand`. Catch errors whose `name === 'ConditionalCheckFailedException'` (from @aws-sdk/client-dynamodb, already a dependency) and throw `VersionConflictError`. Rethrow anything else. No new package or IAM permission is needed: condition expressions use the same PutItem/DeleteItem actions.",
+    "api/src/app.ts create: new notes are saved with `version: 1`. The first version is 1 so that a legacy note (no version, treated as 0) also moves to 1 on its first write, and every write adds exactly 1.",
+    "api/src/app.ts: add a private `save(note, readVersion)` helper. It sets `note.version = (readVersion ?? 0) + 1` and calls `notes.put(note, { userId: note.userId, expectedVersion: readVersion })`. It maps `VersionConflictError` to `new ConflictException('This note was changed by another request. Reload it and try again.')`. Other errors pass through as 500. Use it for every `put` in `update` and `confirm`. `readVersion` is captured right after `ownedNote()`, so ownership is still checked first (404 before any 409). `removeImagesQuietly` and `uploadUrl` stay strictly after a successful save, so a 409 deletes nothing and hands out no URL.",
+    "api/src/app.ts remove: call `notes.remove(id, { userId, expectedVersion: note.version })` and map the conflict to the same 409. Only after it succeeds, delete `[imageKey, pendingImageKey]` from S3.",
+    "api/src/app.ts: return `uploadKey` next to `uploadUrl` from create and update (only when an upload URL is returned). Confirm and fail parse the body with `z.object({ uploadKey: z.string().max(200) }).partial()`. The limit is 200 because the longest key, `images/<uuid>-<uuid>.jpg`, is 84 characters; this follows the input size rule. If `uploadKey` is given and differs from the current pending key, throw ConflictException('This upload is no longer pending.') before saving or deleting anything. The current pending key is `pendingImageKey`, or `imageKey` when `imageStatus === 'pending'`. `toDto` stays a whitelist, so `version`, `userId` and `pendingImageKey` never appear in responses.",
+    "api/src/app.test.ts: update the `MemoryNotes` class as described under conflicts, add the `staleRead` helper, and add the new tests listed. Assert the exact contents of `images.removed` and the saved note.",
+    "New api/src/conditions.test.ts: assert the exact expression, names and values for the 'with version' case and the legacy case. In the legacy case, check that there is no `:expected`.",
+    "web/stores/notes.ts: add `uploadKey?: string` to `CreateResponse`. Add an exported helper `errorMessage(e)`. It reads the status from `e.statusCode ?? e.status ?? e.response?.status`. For 409 it returns the fixed text 'This note was changed in another tab. Reload the page and try again.' Otherwise it returns the current message. `run()` uses it. In `create` and `update`, send `{ uploadKey }` as the body of confirm and fail. If the S3 PUT fails, call fail with the key. If confirm itself rejects with 409, do not call fail; just rethrow so the message is shown. The logic lives in the store; no component changes.",
+    "Run all six checks (typecheck and test for api, web and mcp). MCP is not changed: it only reads DTOs, which never contain `version`."
+  ],
+  "files_to_change": [
+    "api/src/types.ts",
+    "api/src/conditions.ts",
+    "api/src/conditions.test.ts",
+    "api/src/aws.ts",
+    "api/src/app.ts",
+    "api/src/app.test.ts",
+    "web/stores/notes.ts",
+    "web/stores/notes.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns 409 and deletes nothing when a replacement starts after a stale read while the previous one is confirmed"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns 409 and deletes nothing when a confirm runs on a stale read after the image was replaced again"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "keeps the first of two simultaneous text updates and answers the second with 409"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "does not bring back a note deleted during an update or a confirm"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns 409 for a delete based on a stale read and keeps the note and its files"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "updates a note without a version, saves version 1, and rejects a second stale write to it"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "never returns the version in create, update, confirm or list responses"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "answers 404, not 409, for another user's note"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "returns 409 and deletes nothing when fail or confirm names an upload that is no longer pending"
+    },
+    {
+      "file": "api/src/conditions.test.ts",
+      "title": "requires the read version, the owner and an existing item"
+    },
+    {
+      "file": "api/src/conditions.test.ts",
+      "title": "requires a missing version for a note saved before versions, without unused values"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "shows a readable message when the API answers 409"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "sends its own upload key to fail after a failed image upload"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "does not call fail when confirm answers 409"
+    }
+  ],
+  "existing_tests_to_change": [],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "Lost update or lost files: two requests each delete the image the other one just saved, and the note points to a deleted S3 object",
+        "covered_by": "Steps 5–6 (save before deleting; any conflict means 409 before removeImagesQuietly). Tests 'returns 409 and deletes nothing when a replacement starts…' and '…confirm runs on a stale read…', which assert the exact `images.removed` list and the saved note"
+      },
+      {
+        "risk": "An update or confirm brings back a deleted note",
+        "covered_by": "`attribute_exists(#id)` in the condition (step 2), the fake's missing-item check, and the test 'does not bring back a note deleted during an update or a confirm'"
+      },
+      {
+        "risk": "The fake hides a wrong DynamoDB condition (e.g. legacy items can never be written, or an unused `:expected` value makes DynamoDB reject every write)",
+        "covered_by": "Pure `noteCondition` with exact-string tests in conditions.test.ts, plus the manual LocalStack check with two simultaneous requests listed in the open questions"
+      },
+      {
+        "risk": "A conflict reveals that another user's note exists (409 vs 404)",
+        "covered_by": "`ownedNote()` still runs before any write, and the condition also requires `userId`. Test 'answers 404, not 409, for another user's note'; existing test 'does not allow another user to replace, confirm or fail an image' is kept unchanged"
+      },
+      {
+        "risk": "The website's failure cleanup deletes another tab's pending upload",
+        "covered_by": "Optional `uploadKey` checked on fail/confirm (step 7), store tests 'sends its own upload key to fail…' and 'does not call fail when confirm answers 409', and API test 'returns 409 and deletes nothing when fail or confirm names an upload that is no longer pending'"
+      },
+      {
+        "risk": "New input (`uploadKey`) without validation or a size limit",
+        "covered_by": "zod schema with `max(200)` (step 7), compared only for equality and never used to build an S3 key"
+      },
+      {
+        "risk": "Internal state leaks in responses or errors (version, pendingImageKey, DynamoDB error text)",
+        "covered_by": "`toDto` whitelist, fixed 409 messages (steps 5 and 7), and the test 'never returns the version in create, update, confirm or list responses'"
+      },
+      {
+        "risk": "A guardrail is weakened: the existing 'no S3 delete when save fails' test gets bypassed",
+        "covered_by": "`put`/`remove` keep their names so the existing override still applies (see conflicts). No existing test is changed"
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "If the note changed after it was read, the request gets HTTP 409; nothing is saved and nothing is deleted from S3",
+      "how_verified": "app.test.ts: 'returns 409 and deletes nothing when a replacement starts after a stale read while the previous one is confirmed', 'returns 409 and deletes nothing when a confirm runs on a stale read after the image was replaced again', 'keeps the first of two simultaneous text updates and answers the second with 409', 'returns 409 for a delete based on a stale read and keeps the note and its files'. Each asserts the status, the saved note and `images.removed`"
+    },
+    {
+      "criterion": "An update or confirmation never brings back a deleted note",
+      "how_verified": "app.test.ts: 'does not bring back a note deleted during an update or a confirm' (409, `notes.items.has('1') === false`); conditions.test.ts: 'requires the read version, the owner and an existing item'"
+    },
+    {
+      "criterion": "Existing notes without a version keep working without a migration",
+      "how_verified": "app.test.ts: 'updates a note without a version, saves version 1, and rejects a second stale write to it'; conditions.test.ts: 'requires a missing version for a note saved before versions, without unused values'; the existing tests that insert notes without a version, e.g. 'replaces the image of a stored note that has no imageStatus or pendingImageKey', still pass unchanged"
+    },
+    {
+      "criterion": "The version does not appear in API responses",
+      "how_verified": "app.test.ts: 'never returns the version in create, update, confirm or list responses'"
+    },
+    {
+      "criterion": "The website shows a readable message for the 409, and its cleanup after a failed upload does not remove another tab's upload",
+      "how_verified": "notes.test.ts: 'shows a readable message when the API answers 409', 'sends its own upload key to fail after a failed image upload', 'does not call fail when confirm answers 409'; app.test.ts: 'returns 409 and deletes nothing when fail or confirm names an upload that is no longer pending'"
+    },
+    {
+      "criterion": "API tests cover replace and confirm at the same moment, two text updates, an update during a deletion, and a note without a version; the fake checks the version like DynamoDB",
+      "how_verified": "The app.test.ts tests above. Both orders of replace/confirm are simulated with the `staleRead` helper. `MemoryNotes` copies items and throws `VersionConflictError` on a missing item, a different owner or a different version, the same condition as `noteCondition`"
+    },
+    {
+      "criterion": "(Ticket security) A person tries two simultaneous requests with LocalStack before committing",
+      "how_verified": "Manual step listed in the open questions; not automated, because tests never use AWS or LocalStack"
+    }
+  ]
+}

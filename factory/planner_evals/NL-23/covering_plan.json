@@ -1,0 +1,183 @@
+{
+  "summary": "Add login status to the store (`authStatus`: \"unknown\" | \"in\" | \"out\", plus `sessionExpired`), set from GET /api/auth/me, login, logout and any 401 from a note request. Add an AppHeader component shown on every page. Define four button classes once in main.css. Make each note a card where Edit and confirm-delete happen inline. Make create/update return true or false so NoteForm clears only after a successful save. Only web/ changes. No new package. No existing test changes.",
+  "ambiguity": "minor",
+  "open_questions": [
+    "Assumption: a 401 from GET /api/auth/me shows \"Your login has expired. Sign in again.\" only if the status was \"in\" before. Otherwise a visitor who never logged in would see 'expired' on first load. Is that right?",
+    "Assumption: a 401 from POST /api/auth/logout sets the status to \"out\" and shows NO expired message. The user asked to log out and is sent to /login, and the existing test 'treats a 401 on logout as logged out' expects error to be null. Is that right?",
+    "Assumption: a non-401 failure of GET /api/auth/me (network error, 5xx) leaves the status unchanged. On a first load the header then stays empty, and the auth middleware still redirects to /login as it does today. Is that right?",
+    "Assumption: the home page's h1 becomes \"Your notes\", and the current lede text moves under it. The header's \"Notes lab\" is a link, not a heading. Do you want a different h1 text?",
+    "The 360 px layout, the contrast values and the hover/focus/disabled states have no automated test, because only the store is tested. They need a manual check in the browser at 360 px width before merge."
+  ],
+  "conflicts": [
+    {
+      "with": "web/stores/notes.test.ts: it(\"treats a 401 on logout as logged out\") and the comment above logout() in web/stores/notes.ts",
+      "why": "The ticket says any 401 except from login/registration shows the expired message. Logout is such a request, but the test protects today's behaviour: a 401 on logout counts as a successful logout with no error.",
+      "proposal": "Keep logout's behaviour and the test unchanged. On a logout 401, set authStatus to \"out\" and sessionExpired to false. The new logout test checks this. The human confirms this in the open questions."
+    },
+    {
+      "with": "web/app.vue and web/pages/login.vue (each has a <main> and an <h1>)",
+      "why": "The ticket says each page has one main and one h1. Today the login page has two of each.",
+      "proposal": "app.vue owns the single <main class=\"shell\">, with AppHeader above it. Pages supply only their own h1. login.vue's outer <main> becomes a <div>. The app.vue h1 is removed."
+    }
+  ],
+  "steps": [
+    "Store (web/stores/notes.ts): add `authStatus = ref<\"unknown\"|\"in\"|\"out\">(\"unknown\")` and `sessionExpired = ref(false)`. Use only `ref` (stubbed in tests) and `computed` (imported from vue). Do not add other Nuxt auto-imports, because the tests do not stub them.",
+    "Store: add a private `api<T>(url, opts)` that calls `$fetch<T>(url, opts)` with exactly the same arguments as today, so existing `toHaveBeenCalledWith` assertions still hold. On a 401 it sets authStatus=\"out\" and, if the status was \"in\" or this was a note request, sets sessionExpired=true, then rethrows. Route load, create, update, remove, image confirm and image fail through it. Do not route login, register or logout through it. The S3 PUT stays on `fetch`.",
+    "Store: add `checkLogin(): Promise<boolean>`. It calls GET `${apiBase}/api/auth/me` with `{ credentials: \"include\" }`. On 2xx: authStatus=\"in\", return true. On 401: if the status was \"in\", sessionExpired=true; then authStatus=\"out\", return false. On any other error: leave the status unchanged, return false. It never throws.",
+    "Store: login() success sets authStatus=\"in\" and sessionExpired=false. Failure leaves both unchanged, so a 401 from login is not an 'expired login'. logout() success, or a 401, sets authStatus=\"out\" and sessionExpired=false. Other logout behaviour stays unchanged.",
+    "Store: `run()` returns true on success and false on failure. create() returns true as soon as the POST has answered: it puts the returned note at the top of `notes` without another request, and a later failure of the upload or the refresh only sets `error`. The form is then empty, so pressing Save again cannot store the same note twice. update() returns true only if every step worked, so the card stays in edit mode otherwise. On a 401 inside run, leave `error` null, because the expired banner already explains it. Other errors keep today's errorMessage(). Export the new state and checkLogin.",
+    "web/middleware/auth.ts: replace the direct $fetch with `if (!(await useNotesStore().checkLogin())) return navigateTo(\"/login\")`. This keeps today's rule: anything but a confirmed login redirects. It still runs on the client only.",
+    "web/components/AppHeader.vue (new): a <header> with NuxtLink \"Notes lab\" to \"/\" on the left. On the right: if authStatus===\"in\", show \"Logged in\" and a `btn btn-secondary` \"Log out\" button, which runs `if (await store.logout()) navigateTo(\"/login\")` and is disabled while store.busy. If authStatus===\"out\", show NuxtLink \"Sign in\" to /login with link style. If \"unknown\", show nothing. Wrap this right side in `<ClientOnly>`: the auth middleware sets the status in the browser before Vue hydrates, so the markup would otherwise not match what the server rendered.",
+    "web/app.vue: render <AppHeader/>, then <main class=\"shell\">. Inside main, add `<p v-if=\"store.sessionExpired\" role=\"alert\">Your login has expired. Sign in again.</p>`, then <NuxtPage/>. This banner and the store.error message share the class `.notice` with `position: sticky; top: 0`, so they can be read while a card at the bottom of a long list is being edited. In onMounted: if authStatus is \"unknown\", call store.checkLogin(). The middleware has already checked on protected pages, so there is no double request. Also add a `visibilitychange` listener that calls checkLogin() when document.visibilityState===\"visible\", and remove it in onBeforeUnmount. No timer. No automatic redirect.",
+    "web/pages/index.vue: remove the toolbar and logOut, because Log out lives only in the header. Add <h1>Your notes</h1> and the lede. The top NoteForm is only for new notes. Pass it `:save=\"store.create\"`. Keep the error display, search and empty states. Keep `editingId = ref<string>()` as one id only, so only one note is edited at a time. Pass `:editing=\"editingId===note.id\"` to each NoteCard, and handle @edit (set the id), @cancel (clear it) and @remove (store.remove).",
+    "web/components/NoteForm.vue: replace the `submit` emit with a prop `save: (p) => Promise<boolean>`. onSubmit runs `if (await props.save(payload) && !props.note) reset()`, so the title, body and file input stay unless the save succeeded. Keep `cancel`. Delete the watch on props.note and fill the fields once in setup: load() replaces all note objects, and the watch would then overwrite what the user is typing in an open card. Buttons: submit uses `btn btn-primary`, Cancel uses `btn btn-secondary`.",
+    "web/components/NoteCard.vue: an <article class=\"card\">. When `editing` is set, render <NoteForm :note :busy :save> inside the card. Its save runs `store.update(note.id, p)`, and the card emits `cancel` (leave edit mode) when that returns true. When not editing, show the note, an Edit button (`btn-secondary`) and a Delete button (`btn-danger`). Delete sets a local `confirming` flag that shows \"Delete this note?\" with \"Delete\" (`btn-danger`, which emits remove) and \"Cancel\" (`btn-secondary`, which only clears the flag). Render note text with mustache only, never v-html.",
+    "web/pages/login.vue: change the outer <main> to <div class=\"auth-shell\">, so the page has one main and one h1. Submit uses `btn btn-primary`. The register toggle uses `btn btn-link`. Add login form styles to main.css: grid, gap 0.9rem, inputs styled like NoteForm.",
+    "web/assets/main.css: remove .toolbar and .logout-button. Add a base `.btn` (padding 0.5rem 1.1rem, radius 4px, border 1px solid transparent, cursor pointer). Keep the existing focus ring for all buttons: `:focus-visible` outline 2px solid var(--accent), offset 2px. Fixed values, contrast checked against #fff and --paper #f7f5f0:",
+    "  • `.btn-primary`: bg var(--accent) #1f5f8b with #fff text, contrast 6.8:1. Hover bg #174a6c (darker). Disabled bg var(--muted) #5d6b7a with #fff text, 5.5:1.",
+    "  • `.btn-secondary`: bg #fff, border var(--line), text var(--ink) (about 14:1). Hover border and text var(--accent), 6.8:1.",
+    "  • `.btn-danger`: bg #fff, border and text var(--danger) #a3302a, 7.0:1. Hover bg var(--danger) with #fff text.",
+    "  • `.btn-link`: no border or background, text var(--accent), underline. Hover has no underline.",
+    "  • Disabled for secondary, danger and link: text var(--muted) and border var(--line), 5.5:1 on #fff and 5.0:1 on paper, with cursor not-allowed. Do not use opacity, because it would drop text contrast below 4.5:1.",
+    "main.css layout: `.shell` keeps max-width 40rem, centered, padding 1.25rem on the sides. Header: same max-width, flex, space-between, flex-wrap: wrap, gap 0.75rem. `.card`: bg #fff, 1px var(--line) border, radius 6px, padding 1rem 1.25rem, margin 0 0 1rem. Note header: flex-wrap: wrap. h2 and p: overflow-wrap: anywhere. img and input[type=file]: max-width 100%. At 360 px wide this leaves 320 px of content, with no fixed widths above that, so nothing scrolls sideways. Keep the existing colors and font. No web fonts and no external files.",
+    "Add the store tests listed below to web/stores/notes.test.ts inside describe(\"useNotesStore\"). Do not change any existing test."
+  ],
+  "files_to_change": [
+    "web/stores/notes.ts",
+    "web/stores/notes.test.ts",
+    "web/middleware/auth.ts",
+    "web/app.vue",
+    "web/components/AppHeader.vue",
+    "web/components/NoteForm.vue",
+    "web/components/NoteCard.vue",
+    "web/pages/index.vue",
+    "web/pages/login.vue",
+    "web/assets/main.css"
+  ],
+  "tests_to_add": [
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "starts with an unknown login status and sets it from GET /api/auth/me"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "keeps the login status when the check fails for another reason than 401"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "marks the user as logged in after a login and not after a failed one"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "marks the user as logged out after a logout, also when logout answers 401"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "shows an expired login when a note request answers 401"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "shows an expired login when the check answers 401 after being logged in"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "does not treat a 401 from login or registration as an expired login"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "clears the expired login after a new login"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "reports a failed save as failed and a successful save as saved"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "counts a created note as saved when its image upload fails"
+    }
+  ],
+  "existing_tests_to_change": [],
+  "security": {
+    "risk": "medium",
+    "risks": [
+      {
+        "risk": "The header shows \"Logged in\" after the login is gone: a 401 on a note request, an expired login found at a check, or after a logout.",
+        "covered_by": "Tests 'shows an expired login when a note request answers 401', 'shows an expired login when the check answers 401 after being logged in', 'marks the user as logged out after a logout, also when logout answers 401'"
+      },
+      {
+        "risk": "Notes or the search of an earlier user stay visible after a logout.",
+        "covered_by": "The existing tests 'logs out and clears the notes and the search', 'treats a 401 on logout as logged out' and 'keeps the notes and shows an error when logout fails otherwise' stay unchanged and must pass. Log out stays a single code path through store.logout()."
+      },
+      {
+        "risk": "The header or the store status is trusted as access control.",
+        "covered_by": "The header is display only. The auth middleware still checks GET /api/auth/me before every protected page (step 6), and the API still checks login and ownership on every request. No API change."
+      },
+      {
+        "risk": "A wrong password (401 from login or register) is shown as an 'expired login', or wrongly changes the status.",
+        "covered_by": "Test 'does not treat a 401 from login or registration as an expired login'"
+      },
+      {
+        "risk": "Note text injected as HTML in the new card and inline edit markup.",
+        "covered_by": "Step 11: mustache rendering only, no v-html."
+      },
+      {
+        "risk": "An accidental delete.",
+        "covered_by": "Step 11: Delete needs a second click on the inline confirmation. Checked manually; no component tests exist."
+      },
+      {
+        "risk": "New dependencies or external resources.",
+        "covered_by": "None are added: no package, web font or external file (step on main.css)."
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "Every page has the same header: \"Notes lab\" home link; \"Logged in\" + \"Log out\" when logged in; \"Sign in\" link when logged out",
+      "how_verified": "AppHeader in app.vue reads store.authStatus. The status is covered by the login/logout/check tests. The look is checked manually on / and /login."
+    },
+    {
+      "criterion": "Right side stays empty until the login is checked",
+      "how_verified": "Test 'starts with an unknown login status and sets it from GET /api/auth/me' (the initial status is \"unknown\") and 'keeps the login status when the check fails for another reason than 401'. The header renders nothing for \"unknown\"."
+    },
+    {
+      "criterion": "\"Log out\" exists only in the header and works as before",
+      "how_verified": "Removed from index.vue. The existing logout tests still pass, plus 'marks the user as logged out after a logout, also when logout answers 401'."
+    },
+    {
+      "criterion": "One centered column, each note a card, nothing cut off or scrolling sideways at 360 px",
+      "how_verified": "CSS values from the main.css step. Manual check in browser devtools at 360 px with a long title, a long word and an image."
+    },
+    {
+      "criterion": "All buttons use one of the four shared styles, also on the login page",
+      "how_verified": "Code review: every <button> has `btn` plus one of btn-primary, btn-secondary, btn-danger or btn-link. No component defines its own button styles."
+    },
+    {
+      "criterion": "Visible hover, focus and disabled states; text contrast at least 4.5:1",
+      "how_verified": "Exact colors and ratios are listed in the main.css step (lowest is 5.0:1). Disabled states do not use opacity. Manual check with the keyboard."
+    },
+    {
+      "criterion": "Edit opens the form inside the card, one note at a time; Cancel restores the card",
+      "how_verified": "A single editingId in index.vue, and NoteCard renders NoteForm when editing. Manual check."
+    },
+    {
+      "criterion": "Delete asks \"Delete this note?\" in the card; only a second click deletes; Cancel does nothing",
+      "how_verified": "A local confirming flag in NoteCard. Manual check. The delete call itself is covered by the existing 'removes a note after the API call succeeds'."
+    },
+    {
+      "criterion": "A 401 from any API request except login/registration switches the header to \"Sign in\" and shows \"Your login has expired. Sign in again.\"",
+      "how_verified": "Tests 'shows an expired login when a note request answers 401' (load, create, update, remove), 'shows an expired login when the check answers 401 after being logged in', 'does not treat a 401 from login or registration as an expired login'. Logout 401 is the stated exception (see conflicts)."
+    },
+    {
+      "criterion": "A failed save keeps title, text and image; the form clears only after a successful save",
+      "how_verified": "Test 'reports a failed save as failed and a successful save as saved' (both resolve false when the POST or PATCH fails; update also when the image upload fails). NoteForm calls reset() only when save resolves true. Manual check with the API stopped."
+    },
+    {
+      "criterion": "Store tests cover the status after a check, a login, a logout and a 401, and a failed save reported as failed",
+      "how_verified": "The nine new tests in web/stores/notes.test.ts, run by `npm --prefix web test`."
+    },
+    {
+      "criterion": "One main and one h1 per page",
+      "how_verified": "app.vue owns <main>. index.vue and login.vue each have one h1. login.vue no longer has <main>. Code review."
+    }
+  ]
+}

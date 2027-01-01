@@ -1,0 +1,112 @@
+{
+  "summary": "Fix NL-8 by storing the pending replacement in a new optional `pendingImageKey` field on the Note record. A replacement always gets a fresh S3 key, so the current `imageKey` and its status stay as they are until the client confirms. On confirm, the note switches to the new key and the old key is deleted afterwards. On fail, only the pending key is deleted and the old image stays visible. Old notes have no `pendingImageKey`, so no migration is needed. Only `api/src/app.ts`, `api/src/types.ts` and new API tests change. No existing test changes. The web store already calls /image/confirm and /image/fail after an update, and the response shape stays the same.",
+  "ambiguity": "minor",
+  "open_questions": [
+    "DECISION 1, where the pending key is stored: I propose an optional `pendingImageKey?: string` on the existing Note item in DynamoDB. There is no new table or index. `DynamoNoteStore.put` writes the whole item, and `removeUndefinedValues` drops the field once it is cleared. Approve, or name a different place.",
+    "DECISION 2, uploads that are never confirmed: I propose that the pending key stays on the note until the next image PATCH, a /fail call, or the note being deleted. Each of these deletes it from S3, and the old image stays visible the whole time. One gap remains: an object uploaded to S3 whose client then calls neither confirm nor fail, and the note is never touched again, stays orphaned. Cleaning that up needs a time-based job or an S3 lifecycle rule (e.g. expire objects under a `pending/` prefix). That is infrastructure outside the allowed paths, so it is NOT planned here. Accept the orphan risk for now, or open a follow-up ticket?",
+    "Key format for replacements: I propose `images/{noteId}-{randomUUID}.{ext}`. A note's first image keeps `images/{noteId}.{ext}`, so existing keys and the test 'updates a note and returns a new upload URL if an image is added' stay valid. Is the mixed format acceptable?",
+    "After a failed replacement the API reports the old image as `ready`, with no field saying a replacement failed. The web store already shows the upload error to the user. Is that enough, or do you want a DTO field such as `replacementStatus`? (Not planned.)"
+  ],
+  "conflicts": [],
+  "steps": [
+    "api/src/types.ts: add `pendingImageKey?: string; // replacement upload waiting for confirm/fail; imageKey stays visible until then` to `Note`. It is optional, so stored notes without it stay valid and need no migration.",
+    "api/src/app.ts: add a helper `hasVisibleImage(note)` = `Boolean(note.imageKey) && (note.imageStatus ?? 'ready') === 'ready'`. It uses the same fallback as `toDto`, so legacy items without `imageStatus` count as visible.",
+    "api/src/app.ts `update`, when `imageContentType` is set and `hasVisibleImage(note)`: (a) if `note.pendingImageKey` is set, call `images.remove(note.pendingImageKey)`, because that earlier upload was never confirmed; (b) set `note.pendingImageKey = images/${id}-${randomUUID()}.${EXT}`, a fresh key so an upload of the same type cannot overwrite the old object; (c) do NOT touch `imageKey` or `imageStatus`, and do NOT remove the old image; (d) sign the upload URL for `pendingImageKey`. Guard: never call `remove` on `note.imageKey` in this branch.",
+    "api/src/app.ts `update`, when `imageContentType` is set and there is NO visible image (no image, or status pending/failed): keep today's behaviour. Remove any existing `imageKey` (nothing visible is lost), then set `imageKey = images/${id}.${EXT}` and `imageStatus = 'pending'`. Sign the URL for `imageKey`.",
+    "api/src/app.ts `confirm`: still go through `ownedNote` first, so another user gets 404. If `note.pendingImageKey` is set: for 'ready', store `old = note.imageKey`, set `imageKey = pendingImageKey`, clear `pendingImageKey`, set `imageStatus = 'ready'`, call `notes.put`, and only AFTER that call `images.remove(old)` when `old && old !== note.imageKey`. Wrap that remove in a catch-and-ignore: an S3 error can then only leave an orphan, never lose the new image or wrongly return 500. For 'failed', call `images.remove(pendingImageKey)` (best effort, catch), clear `pendingImageKey`, keep `imageKey` and `imageStatus`, and call `notes.put`. If there is no `pendingImageKey`, keep the current logic, including 409 when there is nothing pending.",
+    "api/src/app.ts `remove`: after removing `note.imageKey`, also remove `note.pendingImageKey` if it is set, so deleting a note leaves no pending object behind.",
+    "`toDto` stays unchanged: `pendingImageKey` is never exposed. The response shape stays the same, so web/ and mcp/ need no changes. No new input fields, so zod schemas and size limits are unchanged.",
+    "api/src/app.test.ts: add the new tests listed below. Each asserts the exact contents of `images.removed`. Existing tests are not touched."
+  ],
+  "files_to_change": [
+    "api/src/types.ts",
+    "api/src/app.ts",
+    "api/src/app.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/app.test.ts",
+      "title": "keeps the old image until a same-type replacement is confirmed, then deletes only the old key"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "keeps the old image visible when a replacement upload fails and deletes only the pending key"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "deletes an unconfirmed pending upload when the image is replaced again"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "deletes the image and a pending replacement when a note is deleted"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "replaces the image of a stored note that has no imageStatus or pendingImageKey"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "does not allow another user to replace, confirm or fail an image"
+    }
+  ],
+  "existing_tests_to_change": [],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "Another user replaces, confirms or fails someone else's image (note ownership)",
+        "covered_by": "update and confirm keep calling ownedNote first (steps 3–5). Test 'does not allow another user to replace, confirm or fail an image' signs in as user-2 and expects 404 for PATCH with imageContentType, /image/confirm and /image/fail. It also checks that images.removed stays empty and the stored note is unchanged."
+      },
+      {
+        "risk": "Deleting the wrong S3 key loses the visible image (stored data)",
+        "covered_by": "Steps 3 and 5: the old key is deleted only after the switch is persisted, and the fail path deletes only pendingImageKey. Every new test asserts the exact images.removed array. Example: confirm removes ['images/1.png']; fail removes only the pending key."
+      },
+      {
+        "risk": "A replacement of the same type overwrites the old object in S3 before confirmation",
+        "covered_by": "Step 3b uses a fresh random key. The test 'keeps the old image until a same-type replacement is confirmed…' replaces png with png and asserts that uploadUrl differs from images/1.png and matches /images\\/1-[0-9a-f-]+\\.png$/."
+      },
+      {
+        "risk": "Internal pending key or presigned URLs reach places that don't need them (output)",
+        "covered_by": "Step 7: toDto stays unchanged. The confirm/replace test asserts that the response note has no pendingImageKey property. The MCP client still drops imageUrl/uploadUrl (unchanged)."
+      },
+      {
+        "risk": "Pending objects that are never confirmed accumulate in S3",
+        "covered_by": "Steps 3a, 5 and 6 delete them on re-replace, fail and note delete (tests 3 and 4). An object that no call ever touches again remains an accepted risk; see open question 2."
+      },
+      {
+        "risk": "Old notes break after the change (stored data, no migration)",
+        "covered_by": "Optional field plus the imageStatus fallback in step 2. Test 'replaces the image of a stored note that has no imageStatus or pendingImageKey'."
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "The old image stays available until the new upload is confirmed",
+      "how_verified": "Test 'keeps the old image until a same-type replacement is confirmed, then deletes only the old key': after PATCH, GET /api/notes shows imageStatus 'ready' and imageUrl https://s3.test/download/images/1.png, and images.removed is []."
+    },
+    {
+      "criterion": "Confirming the upload switches to the new image and deletes the old one",
+      "how_verified": "Same test: after /image/confirm, imageUrl points at the new key, images.removed equals ['images/1.png'], and the stored note has no pendingImageKey."
+    },
+    {
+      "criterion": "A failed upload leaves the old image visible",
+      "how_verified": "Test 'keeps the old image visible when a replacement upload fails and deletes only the pending key': /image/fail returns 200 with imageStatus 'ready' and the old imageUrl. images.removed equals [pendingKey only]. The stored imageKey is still images/1.png."
+    },
+    {
+      "criterion": "Existing notes keep working without a migration",
+      "how_verified": "Test 'replaces the image of a stored note that has no imageStatus or pendingImageKey' (a legacy item cast to Note): replacing and confirming works. The existing tests also stay green without any change, e.g. 'updates a note and returns a new upload URL if an image is added', 'deletes a note and its image, and 404s for unknown ids' and 'only exposes an image URL after the upload is confirmed'."
+    },
+    {
+      "criterion": "API tests cover the confirmed and the failed replacement",
+      "how_verified": "Tests 1 and 2 above, run by `npm --prefix api test`."
+    },
+    {
+      "criterion": "Security: another user cannot confirm or replace an image",
+      "how_verified": "Test 'does not allow another user to replace, confirm or fail an image'."
+    },
+    {
+      "criterion": "Security: tests check which key is deleted",
+      "how_verified": "Every new test asserts the exact images.removed array, including 'deletes an unconfirmed pending upload when the image is replaced again' and 'deletes the image and a pending replacement when a note is deleted'."
+    }
+  ]
+}

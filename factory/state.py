@@ -27,6 +27,8 @@ def new_state(ticket: str, ticket_text: str) -> dict:
     return {
         "ticket": ticket,
         "ticket_text": ticket_text,
+        "commit": None,  # the code the run started from; runs before NL-29 do not have these two
+        "uncommitted_changes": None,
         "status": "planning",
         "plans": [],  # [{version, plan, feedback_before}]
         "approval": None,  # {decision, by, note, time, plan_version}

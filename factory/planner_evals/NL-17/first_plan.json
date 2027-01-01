@@ -1,0 +1,99 @@
+{
+  "summary": "Fix PATCH /api/notes/:id so that leaving out `body` keeps the stored text. Right now `update` in api/src/app.ts:153 uses `createNoteSchema.partial()`, and that still applies `body`'s `.default(\"\")`. The fix is to build the create and update schemas from one shared set of field definitions. `.default(\"\")` goes only on the create schema, and the update schema becomes `z.object(noteFields).partial()`. Both schemas then use the same limit objects, so they can't drift apart. No existing test conflicts with this: every existing PATCH test starts from a note with `body: \"\"`, so its expected saved note stays the same. New API tests check the saved note in MemoryNotes, not only the response.",
+  "ambiguity": "minor",
+  "open_questions": [
+    "Assumption: `body: null` in an update stays a 400 (z.string() rejects null), as it does today. Clearing the text means sending `body: \"\"`. Tell us if null should also clear the text.",
+    "Assumption: one test for adding a first image to a note that has text is enough for 'only an image is added'. The image-replacement branch (pendingImageKey) never touches `body` either, so I don't plan a separate test for it."
+  ],
+  "conflicts": [],
+  "steps": [
+    "In api/src/app.ts, replace `createNoteSchema` (lines 35-39) with one shared field object: `const noteFields = { title: z.string().trim().min(1).max(100), body: z.string().max(2000), imageContentType: z.enum(IMAGE_TYPES).optional() };`. The limits stay exactly as they are today: title trimmed, 1–100 characters; body at most 2000 characters; image type in IMAGE_TYPES. The ticket requires them unchanged.",
+    "Define `const createNoteSchema = z.object({ ...noteFields, body: noteFields.body.default(\"\") });`. A create without body still saves \"\".",
+    "Define `const updateNoteSchema = z.object(noteFields).partial();`. It has no default, so a missing body stays `undefined`. Add a one-line comment saying the update schema must never get a default, because that would overwrite stored fields.",
+    "In `NotesService.update`, call `parse(updateNoteSchema, input)` instead of `parse(createNoteSchema.partial(), input)`. The existing line `if (body !== undefined) note.body = body;` then keeps the text when body is missing, and still clears it when the client sends `\"\"`.",
+    "Add the new tests listed below to api/src/app.test.ts, inside the existing `describe(\"notes API\")`. Each one asserts on `notes.items.get(id)` (the saved note) as well as the response.",
+    "Run the six checks. Only api/src changes. web always sends body, and mcp only reads notes, so neither needs changes."
+  ],
+  "files_to_change": [
+    "api/src/app.ts",
+    "api/src/app.test.ts"
+  ],
+  "tests_to_add": [
+    {
+      "file": "api/src/app.test.ts",
+      "title": "keeps the text when an update changes only the title"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "keeps the text when an update only adds an image"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "clears the text when an update sends an empty body"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "saves an empty text when a note is created without a body"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "rejects a too long title or text in an update and leaves the saved note unchanged"
+    },
+    {
+      "file": "api/src/app.test.ts",
+      "title": "rejects a too long text when creating a note and accepts the maximum length"
+    }
+  ],
+  "existing_tests_to_change": [],
+  "security": {
+    "risk": "high",
+    "risks": [
+      {
+        "risk": "Stored data loss: a PATCH without body overwrites the saved text with \"\" (the bug itself).",
+        "covered_by": "Steps 3-4. Tests 'keeps the text when an update changes only the title' and 'keeps the text when an update only adds an image' seed a note with body \"secret text\", send the PATCH, then assert that notes.items.get(\"1\").body is still \"secret text\" and that the response body matches."
+      },
+      {
+        "risk": "The fix goes too far and an explicit empty body no longer clears the text.",
+        "covered_by": "Test 'clears the text when an update sends an empty body' asserts that the saved body is \"\"."
+      },
+      {
+        "risk": "A separate update schema loses or loosens a limit (title 1–100 trimmed, body ≤2000). That would let oversized or empty values into storage (checklist item 3, Input).",
+        "covered_by": "Step 1 (both schemas share the same field objects). Test 'rejects a too long title or text in an update and leaves the saved note unchanged' sends a 101-character title, a 2001-character body and a whitespace-only title, expects 400 each time, and asserts the saved note equals the seeded one. It also checks that exactly 100 and 2000 characters return 200. The 'rejects a too long text when creating...' test does the same for create, which has no existing max-length test."
+      },
+      {
+        "risk": "Ownership checks are weakened by the refactor (checklist item 2, Access).",
+        "covered_by": "No route or ownerCheck change is planned. The existing tests 'does not allow another user to read or delete a note' and 'answers 404, not 409, for another user's note' stay unchanged and must pass."
+      },
+      {
+        "risk": "A default on create is lost, so creating without body fails or saves undefined.",
+        "covered_by": "Test 'saves an empty text when a note is created without a body' asserts that the saved note has body \"\"."
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "An update without body keeps the text when only the title changes",
+      "how_verified": "api/src/app.test.ts 'keeps the text when an update changes only the title': the saved note and the response both keep the body, and the title changes."
+    },
+    {
+      "criterion": "An update without body keeps the text when only an image is added",
+      "how_verified": "api/src/app.test.ts 'keeps the text when an update only adds an image': the saved note keeps the body and has imageStatus \"pending\", and the response has an uploadUrl."
+    },
+    {
+      "criterion": "An update with an empty body still clears the text",
+      "how_verified": "api/src/app.test.ts 'clears the text when an update sends an empty body': the saved body is \"\"."
+    },
+    {
+      "criterion": "Creating a note without body still saves an empty text",
+      "how_verified": "api/src/app.test.ts 'saves an empty text when a note is created without a body': the saved body is \"\"."
+    },
+    {
+      "criterion": "Title and text limits stay the same for create and update",
+      "how_verified": "Shared field objects (step 1). Tests 'rejects a too long title or text in an update and leaves the saved note unchanged' and 'rejects a too long text when creating a note and accepts the maximum length', plus the existing 'rejects an empty title and an unsupported image type'."
+    },
+    {
+      "criterion": "API tests cover each case",
+      "how_verified": "The six new tests above, run by `npm --prefix api test`."
+    }
+  ]
+}

@@ -117,6 +117,25 @@ REVIEW_SCHEMA = {
     "required": ["verdict", "criteria", "findings", "unplanned_changes", "weakened_tests"],
 }
 
+JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answers": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "point": {"type": "integer"},
+                    "outcome": {"type": "string", "enum": ["covered", "asked", "missed"]},
+                    "quote": {"type": "string"},
+                },
+                "required": ["point", "outcome", "quote"],
+            },
+        },
+    },
+    "required": ["answers"],
+}
+
 SECURITY_SCHEMA = {
     "type": "object",
     "properties": {

@@ -1,0 +1,20 @@
+{
+  "ticket_path": "tickets/todo/NL-23.md",
+  "commit": "5d2b5a23e7e2bbc8f54da0d79171d60cc6442ae5",
+  "held_out": false,
+  "points": [
+    {
+      "text": "Once the POST for a new note succeeds, the note counts as saved, even if the image upload or the refresh then fails: it is added to the list, the form is cleared and the error is shown. Saving again cannot create a duplicate.",
+      "first_plan": "asked"
+    },
+    {
+      "text": "A refresh of the list must not wipe text that is being edited in a card: the form does not reset its fields when its `note` object is replaced."
+    },
+    {
+      "text": "The login status in the header is rendered only in the browser, for example inside `ClientOnly`, because it is known before hydration and would differ from the server's HTML."
+    },
+    {
+      "text": "Error and expired-login messages stay visible while a card far down the page is edited, for example with `position: sticky`."
+    }
+  ]
+}
