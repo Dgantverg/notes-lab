@@ -1,0 +1,10 @@
+{
+  "ticket_path": "tickets/NL-16.md",
+  "commit": "34d128e30a7a3e3caa2953c95ef1c575f794f2ad",
+  "held_out": false,
+  "points": [
+    {
+      "text": "A test checks that reporting an upload as failed never asks S3 whether the file exists. Only saying that this path makes no S3 check is not enough."
+    }
+  ]
+}

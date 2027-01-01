@@ -1,0 +1,32 @@
+{
+  "ticket_path": "tickets/todo/NL-25.md",
+  "commit": "727a774cabae6200d76104c8a5ee20661a22e81f",
+  "held_out": true,
+  "points": [
+    {
+      "text": "Names with invisible letters are rejected: U+3164, U+FFA0 and U+115F are `\\p{L}` but show nothing, so a check for letters or for `\\p{Cf}` does not catch them."
+    },
+    {
+      "text": "A transaction that DynamoDB cancels with the reason `TransactionConflict` is repeated a fixed small number of times and then answered with a readable 409, never a 500."
+    },
+    {
+      "text": "A single conditional write can fail with `TransactionConflictException`, an error with another name than a cancelled transaction. It gets the same limited retry and readable 409."
+    },
+    {
+      "text": "The automatic name is picked at random from the free names of the base list, so that simultaneous first logins rarely want the same one."
+    },
+    {
+      "text": "If no name can be claimed after all tries, the login still succeeds without a name, and the next login tries again.",
+      "first_plan": "asked"
+    },
+    {
+      "text": "If another user signs in while the profile page is open, the name form is filled again with the new user's name, and a profile response for the earlier user is ignored."
+    },
+    {
+      "text": "The header requests the profile only when the login status is confirmed as logged in."
+    },
+    {
+      "text": "Saving a name shows a written, readable message for every other failure too, such as a network error, not only for a taken or invalid name. Showing the browser's raw error text, as the existing `errorMessage` does, is not enough."
+    }
+  ]
+}

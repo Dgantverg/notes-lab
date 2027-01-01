@@ -9,6 +9,7 @@ judge's quotes. Nothing from an old commit is installed or run.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -119,6 +120,12 @@ def load_cases(folder: Path = CASES) -> list[Case]:
             raise CaseError(f"{case.name}: a case with points, and only such a case, needs covering_plan.json")
         cases.append(case)
     return cases
+
+
+def cases_hash(cases: list[Case]) -> str:
+    """Identifies what was asked. Reports with another hash cannot be compared."""
+    content = [[c.name, c.ticket_path, c.ticket, c.commit, c.held_out, [p.text for p in c.points]] for c in cases]
+    return hashlib.sha256(json.dumps(content).encode()).hexdigest()[:12]
 
 
 @contextmanager
@@ -296,7 +303,7 @@ def render_planner(answers: list[Planned], head: str, expected: int, repeat: int
 
 {point_table(answers)}
 
-A few cases are a first signal, not proof. Compare two reports only if the points, the judge's prompt and the
+A few cases are a first signal, not proof. Compare two reports only if the cases, the judge's prompt and the
 model are the same, and look at the spread between repeats first: a smaller difference says nothing. Do not write a prompt for
 the held-out cases.
 
@@ -339,7 +346,7 @@ def unfinished(done: int, expected: int, what: str) -> str:
     return "" if done == expected else f"\n**Not finished:** {done} of {expected} {what}.\n"
 
 
-def header(results: list[AgentResult], version: dict, opts: dict, repeat: int) -> str:
+def header(results: list[AgentResult], cases: list[Case], version: dict, opts: dict, repeat: int) -> str:
     models = sorted({name for r in results for name in (r.raw.get("modelUsage") or {})})
     changes = " with uncommitted changes" if version["uncommitted_changes"] else ""
     return f"""- **Date:** {datetime.now():%Y-%m-%d %H:%M}
@@ -347,6 +354,7 @@ def header(results: list[AgentResult], version: dict, opts: dict, repeat: int) -
 - **Models:** {', '.join(models) or opts.get('model') or 'unknown'}
 - **Planner's prompt:** {roles.prompt_hash('planner')}
 - **Judge's prompt:** {roles.prompt_hash('judge')}
+- **Cases:** {cases_hash(cases)}
 - **Repeats:** {repeat}
 """
 
@@ -401,7 +409,7 @@ def evaluate(repo: Path, runs: Path, opts: dict, repeat: int = REPEAT, judge_onl
 
         def save(answers: list) -> None:
             results = [r for a in answers for r in (getattr(a, "result", None), a.judged) if r]
-            head = header(results, version, opts, repeat)
+            head = header(results, [case for case, _ in items], version, opts, repeat)
             (run_dir / "report.md").write_text(security.redact(render(answers, head, len(jobs), repeat)))
             (run_dir / "answers.json").write_text(json.dumps(security.redact([as_data(a) for a in answers]), indent=2))
 

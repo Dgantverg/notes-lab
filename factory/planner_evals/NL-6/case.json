@@ -1,0 +1,11 @@
+{
+  "ticket_path": "tickets/NL-6.md",
+  "commit": "e82bdfa8587e3df2a2930da88a0ccadd7dc0b18a",
+  "held_out": false,
+  "points": [
+    {
+      "text": "The search text is cleared when the notes page opens, or at the latest when someone logs in or out, so it never carries over to another user.",
+      "first_plan": "asked"
+    }
+  ]
+}

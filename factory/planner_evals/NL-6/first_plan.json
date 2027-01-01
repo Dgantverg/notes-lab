@@ -1,0 +1,84 @@
+{
+  "summary": "Add a `query` ref, a `filteredNotes` computed and a pure exported `filterNotes(notes, query)` to `web/stores/notes.ts`. The rule copies `mcp/src/search.ts:8-10` exactly: `needle = query.trim().toLowerCase()`, and a note matches if its title or body, lowercased, includes the needle. An empty or whitespace-only query matches every note. `web/pages/index.vue` gets a search input bound with v-model to `store.query`, placed above the list, and renders `store.filteredNotes`. It shows \"No notes yet…\" only when the user has no notes, and shows \"No notes match your search.\" when notes exist but none match. The API and MCP do not change.",
+  "ambiguity": "minor",
+  "open_questions": [
+    "Assumption: the rule is copied into the web store, not shared, because web/ and mcp/ are separate packages with no shared module, and adding one would mean changing package.json. Is copying it acceptable? The web tests use the same cases as the MCP rule to catch drift.",
+    "Assumption: the no-match message does not repeat the search text (\"No notes match your search.\"). If the human wants the query repeated, it must be shown with {{ }} interpolation only.",
+    "Assumption: the query stays in the Pinia store for the session and is not cleared on login or logout. Should it be cleared when another user logs in?"
+  ],
+  "conflicts": [],
+  "steps": [
+    "web/stores/notes.ts: export a pure function `filterNotes(notes: NoteDto[], query: string): NoteDto[]` that applies `const needle = query.trim().toLowerCase(); return notes.filter((n) => [n.title, n.body].some((t) => t.toLowerCase().includes(needle)));`. This is character for character the rule in mcp/src/search.ts:9-10, so the website and the assistant find the same notes (NL-6/NL-11). Add a comment that points to mcp/src/search.ts and says the two must stay the same.",
+    "web/stores/notes.ts: inside the store, add `const query = ref(\"\")` and `const filteredNotes = computed(() => filterNotes(notes.value, query.value))`. Import `computed` explicitly from \"vue\" so the existing test setup, which stubs only the `ref` global, keeps working without changes. Return `query` and `filteredNotes` from the store, alongside what it returns now.",
+    "web/pages/index.vue: below the error paragraph and above the list, add `<input v-model=\"store.query\" type=\"search\" placeholder=\"Search notes\" aria-label=\"Search notes\" class=\"search\">`. v-model updates on every keystroke, so the list filters while the user types. Change the v-for to use `store.filteredNotes`.",
+    "web/pages/index.vue: keep `<p v-if=\"store.notes.length === 0\" class=\"empty\">No notes yet…</p>` exactly as it is, and add `<p v-else-if=\"store.filteredNotes.length === 0\" class=\"empty\">No notes match your search.</p>`. Do not use v-html anywhere. Add a scoped `.search` style (full width, small bottom margin) that uses the existing CSS variables.",
+    "Do not change any file in api/ or mcp/."
+  ],
+  "files_to_change": [
+    "web/stores/notes.ts",
+    "web/stores/notes.test.ts",
+    "web/pages/index.vue"
+  ],
+  "tests_to_add": [
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "shows all notes when the search is empty or only spaces"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "matches the title ignoring case and surrounding spaces"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "matches the body ignoring case"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "returns no notes when nothing matches"
+    },
+    {
+      "file": "web/stores/notes.test.ts",
+      "title": "filteredNotes follows query and loaded notes"
+    }
+  ],
+  "existing_tests_to_change": [],
+  "security": {
+    "risk": "low",
+    "risks": [
+      {
+        "risk": "XSS: the search text or note text is rendered as HTML",
+        "covered_by": "Steps 3–4: input uses v-model, messages are static text, no v-html; the Reviewer checks the index.vue diff for v-html"
+      },
+      {
+        "risk": "The website and the MCP search drift apart, so the website and the assistant find different notes",
+        "covered_by": "Step 1 copies the rule exactly and adds a cross-reference comment; the new store tests use the same cases as the MCP rule (case, surrounding spaces, empty query)"
+      },
+      {
+        "risk": "Checklist items 2–7 (access, input, output, AI, dependencies, permissions): not affected, because there is no new route, tool, API input, network call or dependency",
+        "covered_by": "Step 5: no changes outside web/; existing api and mcp tests still run"
+      }
+    ]
+  },
+  "criteria_map": [
+    {
+      "criterion": "A search box above the list filters notes while typing",
+      "how_verified": "Code review of index.vue (an input with v-model=store.query above the v-for over store.filteredNotes), plus the test 'filteredNotes follows query and loaded notes'"
+    },
+    {
+      "criterion": "The search matches title or body and ignores case and surrounding spaces",
+      "how_verified": "Tests 'matches the title ignoring case and surrounding spaces' and 'matches the body ignoring case'"
+    },
+    {
+      "criterion": "An empty search shows all notes",
+      "how_verified": "Test 'shows all notes when the search is empty or only spaces'"
+    },
+    {
+      "criterion": "A search with no matches shows a different message from \"No notes yet\"",
+      "how_verified": "Test 'returns no notes when nothing matches', plus code review of the v-else-if 'No notes match your search.' branch in index.vue (components have no tests)"
+    },
+    {
+      "criterion": "The filter logic is in web/stores/notes.ts and has store tests",
+      "how_verified": "filterNotes and filteredNotes live in notes.ts; all new tests are in web/stores/notes.test.ts; npm --prefix web test and typecheck pass"
+    }
+  ]
+}
