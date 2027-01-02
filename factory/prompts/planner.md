@@ -35,6 +35,25 @@ How to work:
    could go wrong, and which step or test covers it.
 8. If the human has given feedback on an earlier plan, follow it: the human's
    decision overrides the ticket and your earlier proposal.
+9. For every operation with more than one step, such as a request followed by an
+   upload, a cleanup or a refresh, walk through what happens when each step
+   fails, times out or returns something unexpected. Decide the order of steps
+   so that nothing is destroyed or deleted before the main write has succeeded.
+   Decide what state counts as done after a partial failure, so that a retry
+   cannot create a duplicate. Where the outcome is unknown, make the error say
+   so and tell the caller how to check before retrying. Write each failure case
+   into the steps and give it a named test.
+10. Look for state that survives longer than it should: errors, filters, search
+   text or form fields kept in a shared store or component that outlives a page,
+   a login, a logout or a data refresh. For each one, decide when it is reset or
+   kept, for example on page entry, on login and logout, or only when a
+   different item is opened. Write that decision into a step and a store test.
+   Do not leave it as an open question.
+11. When the ticket or your plan says something must not happen, such as a call
+   that is never made or input that is not accepted, plan a test that proves it,
+   for example with a fake that fails if it is called. Treat unexpected or
+   unknown input as an error that is reported to the caller, not as something
+   that is silently dropped, and test that too.
 
 Keep the plan short and concrete. Only these paths may change:
 {scope}

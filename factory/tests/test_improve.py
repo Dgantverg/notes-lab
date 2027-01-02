@@ -377,7 +377,9 @@ def test_the_diff_only_adds_text_and_can_be_applied(measured, tmp_path):
     (target / improve.PROMPT).write_text(old)
     subprocess.run(["git", "apply", "-"], cwd=target, input=diff, text=True, check=True)
     new = (target / improve.PROMPT).read_text()
-    assert new == improve.add_rules(old, [RULE]) and f"\n9. {RULE}\n" in new.replace("\n   ", " ")
+    number = sum(line.partition(". ")[0].isdigit() for line in old.splitlines()) + 1
+    assert number > 8 and f"\n{number}. {RULE}\n" in new.replace("\n   ", " ")
+    assert new == improve.add_rules(old, [RULE])
     for name in ("{project}", "{stack}", "{scope}", "{checks}"):
         assert new.count(name) == old.count(name) == 1
     (_, _, system, _), *_ = measured.asked("planner")

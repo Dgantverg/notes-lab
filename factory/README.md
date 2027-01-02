@@ -93,15 +93,15 @@ Each ticket is planned three times in a copy of the code it started from. A judg
 - The report is in `factory/runs/eval_planner_<time>/`. It names the model, the commit, a hash of both prompts and a hash of the cases. Only compare reports with the same hash of the cases.
 - NL-18 and NL-25 are **held out**: their results are shown separately. Do not write a prompt for them, or nothing is left to test the prompt on. NL-17 has no points: it shows whether a new prompt makes simple plans worse.
 
-The baseline for later changes, with the prompt as it was when the evaluation was added:
+The baseline for later changes, with the three rules added in NL-32, next to the prompt before them:
 
-| 1 January 2027, claude-opus-5-5, three repeats | Covered | Asked | Missed | Covered per repeat |
+| claude-opus-5-5, three repeats | Covered with the rules (2 January 2027) | Per repeat | Covered before (1 January 2027) | Per repeat |
 |---|---|---|---|---|
-| NL-6, NL-8, NL-12, NL-14, NL-16, NL-23 | 3 | 4 | 23 | 2 of 10, 0 of 10, 1 of 10 |
-| NL-18, NL-25 (held out) | 8 | 3 | 25 | 3 of 12, 3 of 12, 2 of 12 |
-| Total | 11 | 7 | 48 | 5 of 22, 3 of 22, 3 of 22 |
+| NL-6, NL-8, NL-12, NL-14, NL-16, NL-23 | 19 of 30 | 7, 6, 6 of 10 | 3 of 30 | 2, 0, 1 of 10 |
+| NL-18, NL-25 (held out) | 13 of 36 | totals only | 8 of 36 | 3, 3, 2 of 12 |
+| Total | 32 of 66 | | 11 of 66 | |
 
-No plan or judgement failed, and no plan was `blocking`. Plans had 4.5 open questions on average, and the control NL-17 had 0.3. The 27 plans cost $11.87 and the judge $1.73. Planner's prompt: `b5980f7aa5cf`, judge's prompt: `34fe677b271d`, cases: `9e06e972e18c`.
+No plan or judgement failed, and no plan was `blocking`. Without the held-out cases, plans had 3.8 open questions on average (4.0 before). Planner's prompt: `1ba6c8966c5c` (before: `b5980f7aa5cf`), judge's prompt: `34fe677b271d`, cases: `9e06e972e18c`.
 
 In its own test the judge was right 44 of 44 times ($1.23). One point of NL-25 was made clearer after that, and its written plan was corrected. Tested again on NL-25 alone, the judge was right every time.
 
@@ -135,8 +135,8 @@ Proposes a few general rules for `prompts/planner.md` and measures whether plans
 1. **Baseline.** It uses the newest complete report of `eval planner` with the same prompts, cases and model, and three repeats. Without one it stops before any agent starts. With `--model`, give the full name from the report, not a short one such as `opus`.
 2. **Proposal.** The Improver, an agent without tools, gets the Planner's prompt, and the points of the cases that are not held out with what the baseline plans did about them. It never sees the held-out cases.
 3. **Checks.** Python adds the rules to the end of the prompt's numbered list and changes no existing text. It rejects a rule that is based on fewer than two cases or names a ticket, file or function from a case. At most four rules and 1,500 characters are added.
-4. **First measurement,** about $9: the cases that are not held out, three times each. The worst repeat must cover more points than the best one of the baseline. The control may have no `blocking` plan, and plans may have at most two more open questions on average.
-5. **Second measurement,** about $4, only after passing the first: the held-out cases. All repeats together must cover at least as many points as before.
+4. **First measurement,** about $10: the cases that are not held out, three times each. The worst repeat must cover more points than the best one of the baseline. The control may have no `blocking` plan, and plans may have at most two more open questions on average.
+5. **Second measurement,** about $5, only after passing the first: the held-out cases. All repeats together must cover at least as many points as before.
 
 The verdict is **better**, **not better**, **only better on its own examples** or **not measurable**. The last one means that a plan or judgement failed, that the model was not the one of the baseline, or that no rule could be used.
 
@@ -157,6 +157,17 @@ Limits:
 - It measures past corrections, not whether a plan is better in every way. Compare a new plan with an old one before you rely on the prompt.
 - Each use makes the held-out cases a little less independent, because you keep what does well on them. After about three candidates, replace them with new cases.
 - It proposes one candidate per call and never repeats by itself. After a changed prompt, another call needs a new baseline.
+
+### First use (NL-32, 2 January 2027)
+
+The verdict was **better**, and a person agreed to add all three rules unchanged. They are rules 9 to 11 in `prompts/planner.md`: plan for steps that fail, reset state that lives too long, and test what must not happen. It cost $15.51. The numbers are in the baseline above. Comparing the new plans with the old ones also showed:
+
+- Every new plan still names its security risks, at the same level as before, and none changes more existing tests.
+- Rule 11 can add work nobody asked for. In 3 of 6 plans for NL-8 and NL-17, updating a note would also reject unknown fields. Each plan raised it as a question, so look for this when you approve a plan.
+- Plans are about 16% longer and cost about 12% more ($0.43 instead of $0.38). The simple NL-17 has 2 or 3 open questions instead of 0 or 1.
+- One point got worse, from 2 of 3 to 1 of 3: text in an open form survives a refresh of the list (NL-23). Three other points of NL-23 are still never covered.
+
+The real test is the next factory run, NL-26, because no rule was written for it. Count the corrections its first plan needs, without proposals that are only confirmed, and write the number here. Also note work the plan added that the ticket does not ask for. Earlier first plans needed 8 (NL-25), 4 (NL-18), 4 (NL-23), 2 (NL-12) and 1 (NL-6, NL-8, NL-14, NL-16).
 
 ## Try another model
 
